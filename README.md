@@ -13,7 +13,8 @@ Requires Paper 26.2 or newer (Java 25).
 - **Sacks** are files in `plugins/RoyalSacks/sacks/`. Each lists the items it holds and its sizes. Five ship
   by default: Agronomy, Mining, Combat, Foraging and Fishing.
 - **Pickup.** When a player picks up an item that one of their sacks holds and the sack has room, it goes into
-  the sack. Whatever doesn't fit stays in the inventory as normal. Players turn this off with
+  the sack, also when the inventory is full. Whatever doesn't fit stays in the inventory or on the ground as
+  normal. Items dropped for another player only (`Item#setOwner`) are left for that player. Players turn this off with
   `/sacks pickup off` (remembered across servers sharing a database).
 - **Taking items out.** In a sack, left-click an item for one stack, right-click to fill the inventory.
 - **Sizes.** Every item in a sack holds up to the sack's size (Small holds 2,240 of each). Bigger sizes are
