@@ -11,6 +11,7 @@ items:
   - dark_oak_log
   - mangrove_log
   - cherry_log
+  - pale_oak_log
   - apple
   - stick
   # enchanted forms (EcoItems); skipped with a warning when not installed

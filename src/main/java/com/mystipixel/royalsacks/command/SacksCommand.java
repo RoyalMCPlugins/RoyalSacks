@@ -20,7 +20,7 @@ import java.util.Locale;
 import java.util.Map;
 
 /**
- * {@code /sacks [pickup [on|off]]}, and for admins {@code /sacks reload} and
+ * {@code /sacks [pickup [on|off]|insert [sack]|sell [sack]]}, and for admins {@code /sacks reload} and
  * {@code /sacks admin <give|take|view> <player> [item] [amount]}.
  */
 public final class SacksCommand implements TabExecutor {
@@ -63,6 +63,22 @@ public final class SacksCommand implements TabExecutor {
                 }
                 plugin.reload();
                 messages.send(sender, "reloaded");
+            }
+            case "insert", "sell" -> {
+                if (!(sender instanceof Player player)) {
+                    messages.send(sender, "players-only");
+                    return true;
+                }
+                String sackId = args.length > 1 ? args[1].toLowerCase(Locale.ROOT) : null;
+                if (sackId != null && service.registry().get(sackId) == null) {
+                    messages.sendPlain(sender, "usage", Map.of("label", label));
+                    return true;
+                }
+                if (sub.equals("insert")) {
+                    service.insert(player, sackId, () -> menu.refresh(player));
+                } else {
+                    service.sell(player, sackId, menu.bazaar(), () -> menu.refresh(player));
+                }
             }
             case "admin" -> admin(sender, args);
             default -> messages.sendPlain(sender, "usage", Map.of("label", label));
@@ -145,10 +161,14 @@ public final class SacksCommand implements TabExecutor {
         boolean admin = sender.hasPermission("royalsacks.admin");
         if (args.length == 1) {
             options.add("pickup");
+            options.add("insert");
+            options.add("sell");
             if (admin) {
                 options.add("reload");
                 options.add("admin");
             }
+        } else if (args.length == 2 && (args[0].equalsIgnoreCase("insert") || args[0].equalsIgnoreCase("sell"))) {
+            plugin.service().registry().all().forEach(s -> options.add(s.id()));
         } else if (args.length == 2 && args[0].equalsIgnoreCase("pickup")) {
             options.addAll(List.of("on", "off"));
         } else if (admin && args.length == 2 && args[0].equalsIgnoreCase("admin")) {

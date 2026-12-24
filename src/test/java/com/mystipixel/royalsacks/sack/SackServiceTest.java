@@ -72,6 +72,7 @@ class SackServiceTest {
         when(scopes.scopeFor(any())).thenReturn(ScopeResolver.GLOBAL);
         registry = mock(SackRegistry.class);
         when(registry.sackOf("wheat")).thenReturn(farming);
+        when(registry.all()).thenReturn(List.of(farming));
         matcher = mock(ItemMatcher.class);
         service = new SackService(db, storage, mock(MessageManager.class), mock(VaultHook.class), mock(SkyblockSave.class),
                 Logger.getAnonymousLogger(), () -> scopes);
@@ -263,5 +264,50 @@ class SackServiceTest {
         verify(storage, org.mockito.Mockito.times(2)).move(from.owner(), "coop", to.owner(), "solo", true);
         service.flush();
         verify(storage, org.mockito.Mockito.times(2)).move(from.owner(), "coop", to.owner(), "solo", true);
+    }
+
+    @Test
+    void insertMovesWhatFitsAndSavesThePlayer() throws Exception {
+        Player player = loaded(9_990);
+        ItemStack wheat = mock(ItemStack.class);
+        when(wheat.getAmount()).thenReturn(20);
+        when(matcher.idOf(wheat)).thenReturn("wheat");
+        ItemStack[] contents = new ItemStack[36];
+        contents[3] = wheat;
+        when(player.getInventory().getStorageContents()).thenReturn(contents);
+
+        service.insert(player, null, () -> { });
+
+        verify(wheat).setAmount(10);
+        verify(player.getInventory()).setStorageContents(contents);
+        assertEquals(10_000, service.state(new SackKey(player.getUniqueId(), ScopeResolver.GLOBAL)).amount("wheat"));
+        assertEquals(1, applied.size(), "written at once, not at the next flush");
+    }
+
+    @Test
+    void aSaleTakesFromTheDatabaseAndAFailedOneGivesBack() throws Exception {
+        Player player = loaded(500);
+        wheatStacks();
+        com.mystipixel.royalsacks.hooks.BazaarHook bazaar = mock(com.mystipixel.royalsacks.hooks.BazaarHook.class);
+        when(bazaar.available()).thenReturn(true);
+        when(bazaar.idOf(any())).thenReturn("minecraft:wheat");
+        when(storage.withdraw(player.getUniqueId(), ScopeResolver.GLOBAL, "wheat", 300)).thenReturn(true);
+        List<Map<String, Long>> asked = new ArrayList<>();
+        when(bazaar.sellAll(any(), any(), any(), any())).thenAnswer(call -> {
+            asked.add(Map.copyOf(call.getArgument(1)));
+            java.util.function.BiFunction<String, Long, CompletableFuture<Boolean>> take = call.getArgument(2);
+            java.util.function.BiConsumer<String, Long> giveBack = call.getArgument(3);
+            assertTrue(take.apply("minecraft:wheat", 300L).join());
+            // the payment failed after the take
+            giveBack.accept("minecraft:wheat", 300L);
+            return CompletableFuture.completedFuture(new com.mystipixel.royalsacks.hooks.BazaarHook.Sold(0, 0, 0, "", List.of()));
+        });
+
+        service.sell(player, null, bazaar, () -> { });
+
+        assertEquals(List.of(Map.of("minecraft:wheat", 500L)), asked);
+        SackKey key = new SackKey(player.getUniqueId(), ScopeResolver.GLOBAL);
+        assertEquals(500, service.state(key).amount("wheat"), "taken, then given back");
+        assertTrue(!service.busy(player.getUniqueId()));
     }
 }

@@ -57,7 +57,9 @@ public final class SackMenuListener implements Listener {
             return;
         }
         // the menu redraws the next size into the same slot, so a quick second click would buy that one too
-        if (action instanceof SackHolder.Upgrade && !upgradeClicks.tryAcquire(player.getUniqueId())) {
+        // a sale spends nothing, but a double click would start a second run against an emptied sack
+        if ((action instanceof SackHolder.Upgrade || action instanceof SackHolder.Sell)
+                && !upgradeClicks.tryAcquire(player.getUniqueId())) {
             return;
         }
         // next tick: opening another inventory inside a click event leaves the client out of sync
@@ -83,6 +85,8 @@ public final class SackMenuListener implements Listener {
                 menu.refresh(player);
             }
             case SackHolder.Close close -> player.closeInventory();
+            case SackHolder.Insert insert -> service.insert(player, insert.sackId(), () -> menu.refresh(player));
+            case SackHolder.Sell sell -> service.sell(player, sell.sackId(), menu.bazaar(), () -> menu.refresh(player));
         }
     }
 
