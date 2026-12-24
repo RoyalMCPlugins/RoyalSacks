@@ -38,6 +38,7 @@ class PickupListenerTest {
     private ItemStack rest;
     private PluginManager plugins;
     private PickupListener listener;
+    private int tick = 100;
 
     @BeforeEach
     void setUp() {
@@ -53,7 +54,9 @@ class PickupListenerTest {
         plugins = mock(PluginManager.class);
         when(player.getServer()).thenReturn(server);
         when(server.getPluginManager()).thenReturn(plugins);
+        when(server.getCurrentTick()).thenAnswer(call -> tick);
         entity = mock(Item.class);
+        when(entity.getUniqueId()).thenReturn(UUID.randomUUID());
         ground = mock(ItemStack.class);
         rest = mock(ItemStack.class);
         when(ground.clone()).thenReturn(rest);
@@ -191,5 +194,25 @@ class PickupListenerTest {
         listener.onAttempt(new PlayerAttemptPickupItemEvent(player, entity, 54));
 
         verify(plugins, never()).callEvent(any());
+    }
+
+    @Test
+    void aRefusedFullInventoryPickupIsNotRetriedEveryTick() {
+        when(ground.getAmount()).thenReturn(64);
+        when(service.canTake(player, "cobblestone")).thenReturn(true);
+        doAnswer(call -> {
+            EntityPickupItemEvent e = call.getArgument(0);
+            e.setCancelled(true);
+            return null;
+        }).when(plugins).callEvent(any(EntityPickupItemEvent.class));
+
+        listener.onAttempt(new PlayerAttemptPickupItemEvent(player, entity, 64));
+        tick += 1;
+        listener.onAttempt(new PlayerAttemptPickupItemEvent(player, entity, 64));
+        verify(plugins, org.mockito.Mockito.times(1)).callEvent(any());
+
+        tick += PickupListener.QUIET_TICKS;
+        listener.onAttempt(new PlayerAttemptPickupItemEvent(player, entity, 64));
+        verify(plugins, org.mockito.Mockito.times(2)).callEvent(any());
     }
 }

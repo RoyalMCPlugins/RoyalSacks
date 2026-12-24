@@ -12,6 +12,8 @@ import org.bukkit.event.player.PlayerJoinEvent;
 import org.bukkit.event.player.PlayerQuitEvent;
 import org.bukkit.inventory.ItemStack;
 
+import java.util.HashMap;
+import java.util.Map;
 import java.util.UUID;
 
 /**
@@ -24,13 +26,21 @@ import java.util.UUID;
  *
  * <p>When nothing fits, only {@link PlayerAttemptPickupItemEvent} fires. Then this listener fires its own
  * {@link EntityPickupItemEvent} for the stack, so protection plugins (RoyalSkyblock's visitor rule, WorldGuard...)
- * get the same say as for a normal pickup, and stores the stack from that event.
+ * get the same say as for a normal pickup, and stores the stack from that event. That event says the whole
+ * stack fits ({@code remaining} 0), and it is always cancelled once handled, so nothing after this listener
+ * counts it as an inventory pickup. Paper fires the attempt every tick while a full player touches an item, so
+ * after a refusal or a full sack the same player and item are left alone for {@link #QUIET_TICKS} ticks.
  */
 public final class PickupListener implements Listener {
 
     private final SackService service;
     // the event this listener fired for a full inventory, while it is being called
     private EntityPickupItemEvent probe;
+    static final int QUIET_TICKS = 20;
+    private record Touch(UUID player, UUID item) {
+    }
+    // full-inventory touches that stored nothing, until the tick they may be tried again
+    private final Map<Touch, Integer> quiet = new HashMap<>();
 
     public PickupListener(SackService service) {
         this.service = service;
@@ -86,20 +96,39 @@ public final class PickupListener implements Listener {
             return;
         }
         Player player = event.getPlayer();
+        int tick = player.getServer().getCurrentTick();
+        Touch touch = new Touch(player.getUniqueId(), entity.getUniqueId());
+        Integer until = quiet.get(touch);
+        if (until != null && tick < until) {
+            return;
+        }
         if (!mayStore(player, entity)) {
             return;
         }
         String itemId = service.matcher().idOf(stack);
         // only call other plugins when the sack would take some of it
         if (itemId == null || !service.canTake(player, itemId)) {
+            quiet(touch, tick);
             return;
         }
+        int before = stack.getAmount();
         EntityPickupItemEvent check = new EntityPickupItemEvent(player, entity, 0);
         probe = check;
         try {
             player.getServer().getPluginManager().callEvent(check);
         } finally {
             probe = null;
+        }
+        if (!entity.isDead() && entity.getItemStack().getAmount() >= before) {
+            // refused by another plugin, or the sack took nothing
+            quiet(touch, tick);
+        }
+    }
+
+    private void quiet(Touch touch, int tick) {
+        quiet.put(touch, tick + QUIET_TICKS);
+        if (quiet.size() > 512) {
+            quiet.values().removeIf(until -> until <= tick);
         }
     }
 
