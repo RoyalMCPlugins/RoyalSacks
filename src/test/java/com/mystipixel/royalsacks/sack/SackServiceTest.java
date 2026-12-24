@@ -248,4 +248,20 @@ class SackServiceTest {
         assertEquals(1, applied.size(), "the pending +3 is written before the move");
         assertEquals(48, service.state(to).amount("wheat"));
     }
+
+    @Test
+    void aMoveTheDatabaseRefusedIsTriedAgainWithTheNextFlush() throws Exception {
+        SackKey from = new SackKey(UUID.randomUUID(), "coop");
+        SackKey to = new SackKey(from.owner(), "solo");
+        when(storage.move(from.owner(), "coop", to.owner(), "solo", true))
+                .thenThrow(new SQLException("Communications link failure", "08S01"))
+                .thenReturn(12L);
+
+        service.move(from, to, true);
+        service.flush();
+
+        verify(storage, org.mockito.Mockito.times(2)).move(from.owner(), "coop", to.owner(), "solo", true);
+        service.flush();
+        verify(storage, org.mockito.Mockito.times(2)).move(from.owner(), "coop", to.owner(), "solo", true);
+    }
 }

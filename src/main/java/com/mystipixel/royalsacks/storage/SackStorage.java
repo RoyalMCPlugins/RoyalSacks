@@ -236,12 +236,14 @@ public final class SackStorage {
                 + "ON DUPLICATE KEY UPDATE tier = GREATEST(tier, VALUES(tier))"
                 : "INSERT INTO sack_tiers (owner, scope, sack_id, tier) VALUES (?, ?, ?, ?) "
                 + "ON CONFLICT(owner, scope, sack_id) DO UPDATE SET tier = MAX(tier, excluded.tier)";
+        String lock = dialect == Dialect.MYSQL ? " FOR UPDATE" : "";
         return db.inTransaction(tx -> {
             Connection c = tx.connection();
             long moved = 0;
             Map<String, Long> contents = new HashMap<>();
+            // locked on MySQL, so another server's deposit can't land between the read and the delete
             try (PreparedStatement st = c.prepareStatement(
-                    "SELECT item_id, qty FROM sack_contents WHERE owner = ? AND scope = ? AND qty > 0")) {
+                    "SELECT item_id, qty FROM sack_contents WHERE owner = ? AND scope = ? AND qty > 0" + lock)) {
                 st.setString(1, fromOwner.toString());
                 st.setString(2, fromScope);
                 try (ResultSet rs = st.executeQuery()) {
@@ -264,7 +266,7 @@ public final class SackStorage {
             if (tiers) {
                 Map<String, Integer> sizes = new HashMap<>();
                 try (PreparedStatement st = c.prepareStatement(
-                        "SELECT sack_id, tier FROM sack_tiers WHERE owner = ? AND scope = ? AND tier > 0")) {
+                        "SELECT sack_id, tier FROM sack_tiers WHERE owner = ? AND scope = ? AND tier > 0" + lock)) {
                     st.setString(1, fromOwner.toString());
                     st.setString(2, fromScope);
                     try (ResultSet rs = st.executeQuery()) {

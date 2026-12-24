@@ -80,6 +80,12 @@ public final class SackService {
 
     private final Map<UUID, HeldRefund> heldRefunds = new HashMap<>();
 
+    private record Move(SackKey from, SackKey to, boolean tiers) {
+    }
+
+    // moves the database refused, tried again with each flush
+    private final List<Move> retryMoves = new ArrayList<>();
+
     private record Unconfirmed(List<SackStorage.Delta> deltas, CompletableFuture<Void> result) {
     }
 
@@ -169,7 +175,8 @@ public final class SackService {
             return CompletableFuture.failedFuture(new IllegalStateException("RoyalSacks is shutting down"));
         }
         CompletableFuture<SackState> inFlight = loading.get(key);
-        if (inFlight != null) {
+        // a finished one stays in the map until its cleanup runs; a fresh read is wanted then
+        if (inFlight != null && !inFlight.isDone()) {
             return inFlight;
         }
         write(pending.drain(key));
@@ -188,7 +195,10 @@ public final class SackService {
                             }
                         }
                     });
-                    if (Bukkit.getPlayer(key.owner()) != null) {
+                    // only the scope the player is on now: a read for a profile they switched away from (or one
+                    // that was moved or deleted meanwhile) must not come back as a stale copy
+                    Player online = Bukkit.getPlayer(key.owner());
+                    if (online != null && key.equals(keyFor(online))) {
                         states.put(key, state);
                     }
                     return state;
@@ -314,6 +324,11 @@ public final class SackService {
     /** Writes everything pending and shows players what their sacks picked up since the last flush. */
     public void flush() {
         write(pending.drainAll());
+        if (!retryMoves.isEmpty()) {
+            List<Move> again = new ArrayList<>(retryMoves);
+            retryMoves.clear();
+            again.forEach(m -> move(m.from(), m.to(), m.tiers()));
+        }
         if (settings.notifyActionBar()) {
             picked.forEach((id, qty) -> {
                 Player player = Bukkit.getPlayer(id);
@@ -692,6 +707,8 @@ public final class SackService {
      */
     public CompletableFuture<Long> move(SackKey from, SackKey to, boolean tiers) {
         if (closing) {
+            log.severe("RoyalSacks is shutting down: sack contents of " + from + " were not moved to " + to
+                    + (tiers ? " (with sizes)" : "") + "; move them by hand.");
             return CompletableFuture.failedFuture(new IllegalStateException("RoyalSacks is shutting down"));
         }
         write(pending.drain(from));
@@ -700,8 +717,10 @@ public final class SackService {
                 () -> storage.move(from.owner(), from.scope(), to.owner(), to.scope(), tiers));
         moved.whenCompleteAsync((qty, error) -> {
             if (error != null) {
-                log.log(Level.SEVERE, "Could not move sack contents from " + from + " to " + to
-                        + "; they are still stored under " + from, error);
+                // RoyalSkyblock won't ask again, so keep trying with every flush until the database answers
+                log.log(Level.WARNING, "Could not move sack contents from " + from + " to " + to
+                        + "; retrying with the next flush", error);
+                retryMoves.add(new Move(from, to, tiers));
                 return;
             }
             states.remove(from);
@@ -719,6 +738,7 @@ public final class SackService {
     /** Deletes everything stored under {@code key} (a deleted profile, or forfeited items nobody claimed). */
     public CompletableFuture<Void> delete(SackKey key, String why) {
         if (closing) {
+            log.warning("RoyalSacks is shutting down: sack contents of " + key + " (" + why + ") were not deleted.");
             return CompletableFuture.failedFuture(new IllegalStateException("RoyalSacks is shutting down"));
         }
         // changes for a key that is being deleted would only bring rows back
@@ -773,6 +793,11 @@ public final class SackService {
         write(pending.drainAll());
         db.shutdown(timeout);
         closing = true;
+        for (Move m : retryMoves) {
+            log.severe("Sack contents of " + m.from() + " were never moved to " + m.to()
+                    + (m.tiers() ? " (with sizes)" : "") + "; move them by hand.");
+        }
+        retryMoves.clear();
         List<Finisher> left = new ArrayList<>(finishing.values());
         finishing.clear();
         for (Finisher f : left) {

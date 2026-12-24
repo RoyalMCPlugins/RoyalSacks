@@ -15,7 +15,7 @@ import java.util.List;
 /**
  * Drops that eco pushes straight into the inventory (Telekinesis and the like) never touch the ground, so no
  * pickup event fires for them. This stores what a sack holds and hands eco back the rest. Registered only
- * when eco is enabled. HIGH, after drop multipliers and other changes to the drops at NORMAL.
+ * when eco is enabled. HIGHEST, after drop multipliers and anything else that changes or cancels the drops.
  */
 public final class TelekinesisListener implements Listener {
 
@@ -25,7 +25,8 @@ public final class TelekinesisListener implements Listener {
         this.service = service;
     }
 
-    @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
+    // HIGHEST: stored items are gone from the push, so nothing may cancel it after this
+    @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
     public void onPush(DropQueuePushEvent event) {
         if (!event.isTelekinetic()) {
             // dropped on the ground: the pickup listener takes it from there
