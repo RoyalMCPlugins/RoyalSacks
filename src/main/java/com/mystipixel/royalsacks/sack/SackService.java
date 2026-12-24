@@ -45,6 +45,7 @@ public final class SackService {
     public enum Withdraw { STACK, FILL }
 
     private static final long LOAD_RETRY_MILLIS = 5000;
+    private static final long SALE_TIMEOUT_SECONDS = 60;
 
     public record Settings(boolean pickupByDefault, boolean notifyActionBar, long fullWarnMillis) {
     }
@@ -799,7 +800,12 @@ public final class SackService {
         }
         inventory.setStorageContents(contents);
         UUID id = player.getUniqueId();
-        write(pending.drain(key)).whenComplete((ok, error) -> skyblock.save(id));
+        // saved only once the sack has them: if the write fails, a crash rolls the inventory back instead
+        write(pending.drain(key)).whenComplete((ok, error) -> {
+            if (error == null) {
+                skyblock.save(id);
+            }
+        });
         messages.send(player, "inserted", Map.of("amount", String.format("%,d", moved)));
         refresh.run();
     }
@@ -849,7 +855,7 @@ public final class SackService {
         try {
             sale = bazaar.sellAll(player, amounts, (listing, qty) -> takeForSale(key, itemOf.get(listing), qty),
                     (listing, qty) -> giveBackFromSale(key, itemOf.get(listing), qty));
-        } catch (RuntimeException e) {
+        } catch (RuntimeException | LinkageError e) {
             sale = CompletableFuture.failedFuture(e);
         }
         if (sale == null) {
@@ -857,7 +863,8 @@ public final class SackService {
             messages.send(player, "bazaar-missing");
             return;
         }
-        sale.whenCompleteAsync((sold, error) -> {
+        // a Bazaar disabled mid-sale never answers: don't leave the player busy until a restart
+        sale.orTimeout(SALE_TIMEOUT_SECONDS, java.util.concurrent.TimeUnit.SECONDS).whenCompleteAsync((sold, error) -> {
             busy.exit(id);
             Player live = Bukkit.getPlayer(id);
             if (live == null) {
@@ -889,14 +896,17 @@ public final class SackService {
         return state == null || !sack.usableBy(player) ? -1 : state.room(sack, itemId);
     }
 
-    /** For other plugins: takes exactly {@code qty} out of the player's current sack, or nothing. */
-    public CompletableFuture<Boolean> takeFor(Player player, String itemId, long qty) {
-        SackDefinition sack = registry.sackOf(itemId);
-        SackKey key = keyFor(player);
-        if (sack == null || key == null || !sack.usableBy(player)) {
+    /** For other plugins: takes exactly {@code qty} out of {@code key}'s sack, or nothing; answers on the main thread. */
+    public CompletableFuture<Boolean> takeFor(SackKey key, String itemId, long qty) {
+        if (registry.sackOf(itemId) == null) {
             return CompletableFuture.completedFuture(false);
         }
-        return takeForSale(key, itemId, qty);
+        return takeForSale(key, itemId, qty).thenApplyAsync(ok -> ok, db.mainThread());
+    }
+
+    /** For other plugins: puts back what {@link #takeFor} took, into the same key, ignoring capacity, online or not. */
+    public void putBack(SackKey key, String itemId, long qty) {
+        giveBackFromSale(key, itemId, qty);
     }
 
     // the Bazaar's take: out of the database first, all or nothing, then out of this server's view
@@ -905,14 +915,17 @@ public final class SackService {
             return CompletableFuture.completedFuture(false);
         }
         write(pending.drain(key));
-        return db.submit("sell " + qty + " " + itemId + " for " + key,
-                () -> storage.withdraw(key.owner(), key.scope(), itemId, qty)).thenApplyAsync(taken -> {
-                    SackState state = states.get(key);
-                    if (taken && state != null) {
-                        state.add(itemId, -qty);
-                    }
-                    return taken;
-                }, db.mainThread());
+        CompletableFuture<Boolean> taken = db.submit("sell " + qty + " " + itemId + " for " + key,
+                () -> storage.withdraw(key.owner(), key.scope(), itemId, qty));
+        // this server's view follows on the main thread; the answer itself goes out straight from the database
+        // thread, so it still arrives (and the Bazaar pays or gives back) if RoyalSacks is disabled meanwhile
+        taken.thenAcceptAsync(ok -> {
+            SackState state = states.get(key);
+            if (ok && state != null) {
+                state.add(itemId, -qty);
+            }
+        }, db.mainThread());
+        return taken;
     }
 
     // the Bazaar's give-back after a failed sale: into the same sack, online or not

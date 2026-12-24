@@ -10,6 +10,9 @@ libraries:
   - org.xerial:sqlite-jdbc:3.53.4.0
   - com.zaxxer:HikariCP:7.1.0
   - com.mysql:mysql-connector-j:26.7.0
+# loaded before RoyalBazaar so it is disabled after it: a sale the Bazaar gives back at shutdown still reaches the sack
+loadbefore:
+  - RoyalBazaar
 softdepend:
   - eco
   - EcoItems

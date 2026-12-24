@@ -103,8 +103,10 @@ can call them by reflection:
 - `long amount(Player, String itemId)`: what the player's current sacks hold, or -1 if not loaded.
 - `String itemId(ItemStack)`: the sack item id a stack counts as, or null.
 - `long room(Player, String itemId)`: how many more fit, or -1 if not known.
-- `CompletableFuture<Boolean> take(Player, String itemId, long amount)`: removes exactly that many from the
-  sack in the database, or nothing; true once removed (main thread). The caller then owns the items.
+- `String scope(Player)`, then `CompletableFuture<Boolean> take(Player, String scope, String itemId, long amount)`:
+  removes exactly that many from the sack in the database, or nothing; true once removed (main thread). The
+  caller then owns the items. `putBack(UUID owner, String scope, String itemId, long amount)` returns them to the
+  same sack, ignoring its size, if the caller can't use them.
 
 ## Building
 

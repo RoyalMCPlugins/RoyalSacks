@@ -1,11 +1,13 @@
 package com.mystipixel.royalsacks.api;
 
+import com.mystipixel.royalsacks.sack.SackDefinition;
 import com.mystipixel.royalsacks.sack.SackKey;
 import com.mystipixel.royalsacks.sack.SackService;
 import com.mystipixel.royalsacks.sack.SackState;
 import org.bukkit.entity.Player;
 import org.bukkit.inventory.ItemStack;
 
+import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 
 /**
@@ -85,16 +87,41 @@ public final class SacksApi {
     }
 
     /**
-     * Takes exactly {@code amount} of a sack item id out of the player's current sack, or nothing. The future
-     * completes on the main thread, true once the database has removed them; the caller then owns the items
-     * (and must put them back with {@link #deposit} if it can't use them).
+     * The scope of the player's current sacks (their profile id, or "global"), or null when they have none.
+     * Capture it before {@link #take}, and hand it to {@link #putBack} if the items can't be used.
      */
-    public static CompletableFuture<Boolean> take(Player player, String itemId, long amount) {
+    public static String scope(Player player) {
         SackService s = service;
-        if (s == null || amount <= 0) {
+        SackKey key = s == null ? null : s.keyFor(player);
+        return key == null ? null : key.scope();
+    }
+
+    /**
+     * Takes exactly {@code amount} of a sack item id out of the player's sack in {@code scope} (from
+     * {@link #scope}), or nothing. The future completes on the main thread, true once the database has removed
+     * them; the caller then owns the items.
+     */
+    public static CompletableFuture<Boolean> take(Player player, String scope, String itemId, long amount) {
+        SackService s = service;
+        if (s == null || amount <= 0 || scope == null) {
             return CompletableFuture.completedFuture(false);
         }
-        return s.takeFor(player, itemId, amount);
+        SackDefinition sack = s.registry().sackOf(itemId);
+        if (sack == null || !sack.usableBy(player)) {
+            return CompletableFuture.completedFuture(false);
+        }
+        return s.takeFor(new SackKey(player.getUniqueId(), scope), itemId, amount);
+    }
+
+    /**
+     * Puts items that {@link #take} took back into the same sack, ignoring its size, also when the player has
+     * left or switched profile since. Main thread.
+     */
+    public static void putBack(UUID owner, String scope, String itemId, long amount) {
+        SackService s = service;
+        if (s != null && owner != null && scope != null && amount > 0) {
+            s.putBack(new SackKey(owner, scope), itemId, amount);
+        }
     }
 
     /** The sack item id a stack counts as, or null when no sack holds it. */
