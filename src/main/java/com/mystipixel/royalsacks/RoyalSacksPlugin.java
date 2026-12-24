@@ -19,6 +19,7 @@ import com.mystipixel.royalsacks.sack.PickupListener;
 import com.mystipixel.royalsacks.sack.SackDefinition;
 import com.mystipixel.royalsacks.sack.SackRegistry;
 import com.mystipixel.royalsacks.sack.SackService;
+import com.mystipixel.royalsacks.sack.TierOrderCheck;
 import com.mystipixel.royalsacks.scope.ScopeResolver;
 import com.mystipixel.royalsacks.storage.SackStorage;
 import com.mystipixel.royalsacks.util.BundledYaml;
@@ -173,6 +174,7 @@ public final class RoyalSacksPlugin extends JavaPlugin {
         this.scopes = new ScopeResolver(getConfig().getString("sacks.scope-placeholder", "%royalskyblock_profile_id%"),
                 scopes);
         SackRegistry registry = SackRegistry.load(new File(getDataFolder(), "sacks"), getLogger()::warning);
+        TierOrderCheck.check(registry, new File(getDataFolder(), "data/size-order.yml"), getLogger()::warning);
         Set<String> ids = new LinkedHashSet<>(registry.items());
         for (SackDefinition sack : registry.all()) {
             ids.add(SackRegistry.normalize(sack.icon()));
