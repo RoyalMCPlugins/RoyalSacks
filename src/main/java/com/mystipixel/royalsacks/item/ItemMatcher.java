@@ -2,7 +2,7 @@ package com.mystipixel.royalsacks.item;
 
 import com.willfp.eco.core.items.Items;
 import com.willfp.eco.core.items.TestableItem;
-import net.kyori.adventure.text.serializer.legacy.LegacyComponentSerializer;
+import com.mystipixel.royalsacks.util.Text;
 import org.bukkit.Bukkit;
 import org.bukkit.Material;
 import org.bukkit.entity.Player;
@@ -65,6 +65,12 @@ public final class ItemMatcher {
                 unknown.add(id);
                 continue;
             }
+            if (sample.getMaxStackSize() <= 1) {
+                // a tool or armour piece carries its own enchants, damage and stats, which a count can't keep
+                warn.accept("Sack item " + id + " doesn't stack, so sacks can't hold it without losing what is on"
+                        + " each one; it won't be stored.");
+                continue;
+            }
             customById.put(id, test);
             custom.computeIfAbsent(sample.getType(), m -> new ArrayList<>()).add(new Custom(id, test));
         }
@@ -95,16 +101,38 @@ public final class ItemMatcher {
             }
         }
         String id = vanilla.get(stack.getType());
-        if (id != null && (isPlain(stack) || isDressed(stack)) && !isEcoItem(stack)) {
+        // isPlain is the cheap first look; the similarity checks catch the data it doesn't know about
+        if (id != null && (isPlain(stack) ? isSimilarToNew(stack) : isDressed(stack)) && !isEcoItem(stack)) {
             return id;
         }
         return null;
     }
 
-    // exactly the dressing of the plain material, nothing else added (a renamed or enchanted stack isn't)
+    // a vanilla id is exactly the stack a new item of that material is: any other data (potion contents, a
+    // bundle's items, a head's owner, book text, dye...) would be lost, since a withdrawal makes a new one
+    private boolean isSimilarToNew(ItemStack stack) {
+        ItemStack plain = plainOf.computeIfAbsent(stack.getType(), ItemStack::new);
+        return stack.isSimilar(plain);
+    }
+
+    private final Map<Material, ItemStack> plainOf = new EnumMap<>(Material.class);
+    private final Map<Material, ItemStack> dressedOf = new EnumMap<>(Material.class);
+    private long dressedAt;
+    private static final long DRESSED_MILLIS = 30_000;
+
+    // exactly the dressing of the plain material, nothing else added (a renamed or enchanted stack isn't);
+    // the dressed form is kept for a while instead of being built by reflection on every pickup
     private boolean isDressed(ItemStack stack) {
-        ItemStack dressed = dress.apply(new ItemStack(stack.getType()));
-        return dressed != null && dressed.hasItemMeta() && stack.isSimilar(dressed);
+        long now = System.currentTimeMillis();
+        if (now - dressedAt > DRESSED_MILLIS) {
+            dressedOf.clear();
+            dressedAt = now;
+        }
+        ItemStack dressed = dressedOf.computeIfAbsent(stack.getType(), m -> {
+            ItemStack out = dress.apply(new ItemStack(m));
+            return out == null ? new ItemStack(m) : out;
+        });
+        return dressed.hasItemMeta() && stack.isSimilar(dressed);
     }
 
     public boolean matches(String id, ItemStack stack) {
@@ -141,11 +169,11 @@ public final class ItemMatcher {
         if (test != null) {
             ItemMeta meta = test.getItem().getItemMeta();
             if (meta != null && meta.hasDisplayName()) {
-                return LegacyComponentSerializer.legacyAmpersand().serialize(meta.displayName());
+                return Text.LEGACY.serialize(meta.displayName());
             }
             // EcoItems names its items with the item_name component, not a custom display name
             if (meta != null && meta.hasItemName()) {
-                return LegacyComponentSerializer.legacyAmpersand().serialize(meta.itemName());
+                return Text.LEGACY.serialize(meta.itemName());
             }
             return titleCase(test.getItem().getType().name());
         }

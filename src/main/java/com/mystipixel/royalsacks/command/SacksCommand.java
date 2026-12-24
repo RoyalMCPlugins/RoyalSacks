@@ -104,6 +104,13 @@ public final class SacksCommand implements TabExecutor {
                     }
                 }
             }
+            // items stored before they were removed from a sack file: the menu can't show them
+            state.contents().forEach((item, amount) -> {
+                if (service.registry().sackOf(item) == null) {
+                    messages.sendPlain(sender, "admin-view-line", Map.of("sack", messages.get("admin-view-unlisted"),
+                            "item", item, "amount", String.format("%,d", amount)));
+                }
+            });
             return;
         }
         if (args.length < 5 || !(action.equals("give") || action.equals("take"))) {
@@ -118,7 +125,9 @@ public final class SacksCommand implements TabExecutor {
             amount = 0;
         }
         // capped so a typo can't overflow the stored total and fail every later write for that player
-        if (amount <= 0 || amount > MAX_ADMIN_AMOUNT || service.registry().sackOf(item) == null) {
+        // take also accepts an id no sack lists any more, to clear what the menu can't show
+        boolean listed = service.registry().sackOf(item) != null;
+        if (amount <= 0 || amount > MAX_ADMIN_AMOUNT || (!listed && !action.equals("take"))) {
             messages.sendPlain(sender, "admin-usage", Map.of());
             return;
         }
