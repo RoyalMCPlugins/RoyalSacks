@@ -2,12 +2,14 @@ package com.mystipixel.royalsacks.sack;
 
 import com.mystipixel.royalcommon.storage.DbExecutor;
 import com.mystipixel.royalcommon.storage.MainThread;
+import com.mystipixel.royalsacks.hooks.EconGuardHook;
 import com.mystipixel.royalsacks.hooks.SkyblockSave;
 import com.mystipixel.royalsacks.hooks.VaultHook;
 import com.mystipixel.royalsacks.item.ItemMatcher;
 import com.mystipixel.royalsacks.message.MessageManager;
 import com.mystipixel.royalsacks.scope.ScopeResolver;
 import com.mystipixel.royalsacks.storage.SackStorage;
+import net.milkbowl.vault.economy.Economy;
 import org.bukkit.Bukkit;
 import org.bukkit.entity.Player;
 import org.bukkit.inventory.ItemStack;
@@ -36,6 +38,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
 
 class SackServiceTest {
@@ -45,6 +48,8 @@ class SackServiceTest {
     private SackStorage storage;
     private SackRegistry registry;
     private ItemMatcher matcher;
+    private final VaultHook vault = mock(VaultHook.class);
+    private final EconGuardHook econGuard = mock(EconGuardHook.class);
     private SackService service;
     private MockedStatic<Bukkit> bukkit;
     private final List<List<SackStorage.Delta>> applied = new ArrayList<>();
@@ -74,8 +79,8 @@ class SackServiceTest {
         when(registry.sackOf("wheat")).thenReturn(farming);
         when(registry.all()).thenReturn(List.of(farming));
         matcher = mock(ItemMatcher.class);
-        service = new SackService(db, storage, mock(MessageManager.class), mock(VaultHook.class), mock(SkyblockSave.class),
-                Logger.getAnonymousLogger(), () -> scopes);
+        service = new SackService(db, storage, mock(MessageManager.class), vault, econGuard,
+                mock(SkyblockSave.class), Logger.getAnonymousLogger(), () -> scopes);
         service.configure(registry, matcher, new SackService.Settings(true, false, 60_000));
     }
 
@@ -233,6 +238,41 @@ class SackServiceTest {
         when(player.isDead()).thenReturn(false);
         service.respawned(player);
         verify(player.getInventory()).addItem(any(ItemStack[].class));
+    }
+
+    private Player buying(boolean saved, boolean refundWorks) throws Exception {
+        when(registry.get("mining")).thenReturn(new SackDefinition("mining", "Mining", "cobblestone",
+                List.of("cobblestone"), List.of(new SackDefinition.Tier("Small", 100, 500, List.of()))));
+        Player player = loaded(0);
+        Economy economy = mock(Economy.class);
+        when(vault.isReady()).thenReturn(true);
+        when(vault.has(player, 500)).thenReturn(true);
+        when(vault.take(player, 500)).thenReturn(economy);
+        when(vault.refund(economy, player, 500)).thenReturn(refundWorks);
+        when(storage.upgrade(player.getUniqueId(), ScopeResolver.GLOBAL, "mining", 0, 1)).thenReturn(saved);
+        service.upgrade(player, "mining", () -> { });
+        return player;
+    }
+
+    @Test
+    void aBoughtSizeIsReportedOnce() throws Exception {
+        Player player = buying(true, true);
+        verify(econGuard).upgradePaid(player, "mining", 500);
+        verifyNoMoreInteractions(econGuard);
+    }
+
+    @Test
+    void aFailedUpgradeIsReportedAsPaidAndGivenBack() throws Exception {
+        Player player = buying(false, true);
+        verify(econGuard).upgradePaid(player, "mining", 500);
+        verify(econGuard).upgradeRefunded(player, "mining", 500);
+    }
+
+    @Test
+    void aRefundTheEconomyRefusedIsNotReported() throws Exception {
+        Player player = buying(false, false);
+        verify(econGuard).upgradePaid(player, "mining", 500);
+        verifyNoMoreInteractions(econGuard);
     }
 
     @Test

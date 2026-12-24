@@ -22,6 +22,7 @@ softdepend:
   - RoyalItems
   - EcoBits
   - RoyalEconomy
+  - EconGuard
 commands:
   sacks:
     description: Open your sacks.
