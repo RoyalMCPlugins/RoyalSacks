@@ -233,4 +233,19 @@ class SackServiceTest {
         service.respawned(player);
         verify(player.getInventory()).addItem(any(ItemStack[].class));
     }
+
+    @Test
+    void aMoveWritesPendingChangesFirstAndRereadsTheTarget() throws Exception {
+        Player player = loaded(5);
+        SackKey to = new SackKey(player.getUniqueId(), ScopeResolver.GLOBAL);
+        SackKey from = new SackKey(player.getUniqueId(), "old-coop");
+        service.give(player, "wheat", 3);
+        when(storage.move(from.owner(), from.scope(), to.owner(), to.scope(), true)).thenReturn(40L);
+        when(storage.load(to.owner(), to.scope())).thenReturn(new SackStorage.Snapshot(Map.of("wheat", 48L), Map.of()));
+
+        assertEquals(40L, service.move(from, to, true).join());
+
+        assertEquals(1, applied.size(), "the pending +3 is written before the move");
+        assertEquals(48, service.state(to).amount("wheat"));
+    }
 }

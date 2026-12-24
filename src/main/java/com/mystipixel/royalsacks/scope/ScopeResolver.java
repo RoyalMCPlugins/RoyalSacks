@@ -64,6 +64,11 @@ public final class ScopeResolver {
         return seenExpansion || ownerEnabled();
     }
 
+    /** Whether scopes are RoyalSkyblock profile ids, so RoyalSkyblock's profile and coop events apply to them. */
+    public boolean byProfileId() {
+        return placeholder.equalsIgnoreCase("%royalskyblock_profile_id%") && perProfile();
+    }
+
     // RoyalSkyblock is enabled but hasn't registered %royalskyblock_...% yet: still per profile
     private boolean ownerEnabled() {
         if (!placeholderApi || expansion == null) {

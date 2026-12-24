@@ -9,7 +9,9 @@ import com.mystipixel.royalsacks.gui.SackMenu;
 import com.mystipixel.royalsacks.gui.SackMenuListener;
 import com.mystipixel.royalsacks.hooks.SacksExpansion;
 import com.mystipixel.royalsacks.hooks.RoyalItemsBridge;
+import com.mystipixel.royalsacks.hooks.SkyblockEvents;
 import com.mystipixel.royalsacks.hooks.SkyblockSave;
+import com.mystipixel.royalsacks.hooks.TelekinesisListener;
 import com.mystipixel.royalsacks.hooks.VaultHook;
 import com.mystipixel.royalsacks.item.ItemMatcher;
 import com.mystipixel.royalsacks.message.MessageManager;
@@ -89,7 +91,17 @@ public final class RoyalSacksPlugin extends JavaPlugin {
         }
 
         getServer().getPluginManager().registerEvents(new PickupListener(service), this);
+        if (eco) {
+            // eco's telekinetic drops go straight into the inventory, past the pickup listener
+            getServer().getPluginManager().registerEvents(new TelekinesisListener(service), this);
+        }
         getServer().getPluginManager().registerEvents(new SackMenuListener(this, service, menu), this);
+        if (getServer().getPluginManager().isPluginEnabled("RoyalSkyblock")) {
+            int hooked = new SkyblockEvents(this, service, messages).register();
+            if (hooked > 0) {
+                getLogger().info("Following " + hooked + " RoyalSkyblock profile and coop events.");
+            }
+        }
         SacksCommand command = new SacksCommand(this);
         getCommand("sacks").setExecutor(command);
         getCommand("sacks").setTabCompleter(command);
