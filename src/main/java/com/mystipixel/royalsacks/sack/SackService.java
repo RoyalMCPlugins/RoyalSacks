@@ -229,6 +229,34 @@ public final class SackService {
         return deposit(player, itemId, amount, true);
     }
 
+    /**
+     * Whether a pickup of {@code itemId} would put at least one item into the player's sack right now. Warns
+     * the player, as a pickup does, when that sack is full. Never blocks.
+     */
+    public boolean canTake(Player player, String itemId) {
+        if (!pickupEnabled(player)) {
+            return false;
+        }
+        SackDefinition sack = registry.sackOf(itemId);
+        if (sack == null || !sack.usableBy(player)) {
+            return false;
+        }
+        SackKey key = keyFor(player);
+        if (key == null) {
+            return false;
+        }
+        SackState state = states.get(key);
+        if (state == null) {
+            loadSoon(key);
+            return false;
+        }
+        if (state.room(sack, itemId) <= 0) {
+            warnFull(player, sack);
+            return false;
+        }
+        return true;
+    }
+
     /** As {@link #pickup}, for other plugins, regardless of the player's pickup setting. */
     public int deposit(Player player, String itemId, int amount, boolean notify) {
         SackDefinition sack = registry.sackOf(itemId);
