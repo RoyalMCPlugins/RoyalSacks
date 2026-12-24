@@ -27,8 +27,11 @@ public final class TierOrderCheck {
             if (!before.equals(now)) {
                 String problem = problem(before, now);
                 if (problem != null) {
+                    // repeated on every load until the admin acts, so it isn't missed in one startup log
                     warn.accept("Sack '" + sack.id() + "': " + problem + " Sizes are stored by position, so players who"
-                            + " bought a size after that point now have a different one. Add new sizes at the end only.");
+                            + " bought a size after that point now have a different one. Add new sizes at the end only."
+                            + " Put the sizes back, or delete " + file.getName() + " to accept the new order.");
+                    continue;
                 }
                 seen.set(sack.id(), now);
                 changed = true;

@@ -65,13 +65,14 @@ public final class ItemMatcher {
                 unknown.add(id);
                 continue;
             }
+            customById.put(id, test);
             if (sample.getMaxStackSize() <= 1) {
-                // a tool or armour piece carries its own enchants, damage and stats, which a count can't keep
+                // a tool or armour piece carries its own enchants, damage and stats, which a count can't keep;
+                // what is already stored can still be taken out
                 warn.accept("Sack item " + id + " doesn't stack, so sacks can't hold it without losing what is on"
-                        + " each one; it won't be stored.");
+                        + " each one; no more will be stored, but stored ones can still be taken out.");
                 continue;
             }
-            customById.put(id, test);
             custom.computeIfAbsent(sample.getType(), m -> new ArrayList<>()).add(new Custom(id, test));
         }
         this.unknown = unknown.size();
