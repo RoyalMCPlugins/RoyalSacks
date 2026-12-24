@@ -74,6 +74,11 @@ RoyalItems installed, its dressed vanilla drops count as the plain item, and wit
 
 An item may be in one sack only; a second sack listing it logs a warning and skips it.
 
+The plugin never rewrites `sacks/` or `menus.yml` once they exist, so after an update new default items and
+menu buttons (such as Insert and Sell) don't appear on their own. At startup it logs which default items are in
+none of your sacks and which buttons your `menus.yml` lacks; copy them from the jar's files, or delete a file to
+get the new default.
+
 ## Storage
 
 SQLite by default, or MySQL. Several servers can share one MySQL database:

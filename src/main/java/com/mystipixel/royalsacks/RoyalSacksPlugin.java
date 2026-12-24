@@ -24,13 +24,20 @@ import com.mystipixel.royalsacks.sack.TierOrderCheck;
 import com.mystipixel.royalsacks.scope.ScopeResolver;
 import com.mystipixel.royalsacks.storage.SackStorage;
 import com.mystipixel.royalsacks.util.BundledYaml;
+import com.mystipixel.royalsacks.util.UpgradeNotes;
 import org.bukkit.configuration.ConfigurationSection;
+import org.bukkit.configuration.file.YamlConfiguration;
 import org.bukkit.entity.Player;
 import org.bukkit.plugin.java.JavaPlugin;
 import org.bukkit.scheduler.BukkitTask;
 
 import java.io.File;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.InputStreamReader;
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
@@ -120,6 +127,30 @@ public final class RoyalSacksPlugin extends JavaPlugin {
         }
         getLogger().info("RoyalSacks enabled with " + service.registry().all().size() + " sacks holding "
                 + service.registry().items().size() + " items.");
+        upgradeNotes();
+    }
+
+    private void upgradeNotes() {
+        List<YamlConfiguration> bundled = new ArrayList<>();
+        for (String sack : BUNDLED_SACKS) {
+            YamlConfiguration yaml = bundled("sacks/" + sack + ".yml");
+            if (yaml != null) {
+                bundled.add(yaml);
+            }
+        }
+        YamlConfiguration menus = bundled("menus.yml");
+        List<String> buttons = menus == null ? List.of() : UpgradeNotes.missingButtons(menus,
+                YamlConfiguration.loadConfiguration(new File(getDataFolder(), "menus.yml")));
+        UpgradeNotes.log(UpgradeNotes.missingItems(bundled, service.registry().items()), buttons, getLogger()::info);
+    }
+
+    private YamlConfiguration bundled(String path) {
+        try (InputStream in = getResource(path)) {
+            return in == null ? null
+                    : YamlConfiguration.loadConfiguration(new InputStreamReader(in, StandardCharsets.UTF_8));
+        } catch (IOException e) {
+            return null;
+        }
     }
 
     @Override
