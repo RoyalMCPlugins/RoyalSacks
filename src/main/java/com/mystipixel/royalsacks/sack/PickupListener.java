@@ -1,6 +1,7 @@
 package com.mystipixel.royalsacks.sack;
 
 import org.bukkit.event.player.PlayerAttemptPickupItemEvent;
+import com.destroystokyo.paper.event.player.PlayerPostRespawnEvent;
 import org.bukkit.GameMode;
 import org.bukkit.entity.Item;
 import org.bukkit.entity.Player;
@@ -146,6 +147,12 @@ public final class PickupListener implements Listener {
     @EventHandler(priority = EventPriority.MONITOR)
     public void onJoin(PlayerJoinEvent event) {
         service.join(event.getPlayer());
+    }
+
+    // a sack upgrade refund that arrived while the player was dead
+    @EventHandler(priority = EventPriority.MONITOR)
+    public void onRespawn(PlayerPostRespawnEvent event) {
+        service.respawned(event.getPlayer());
     }
 
     @EventHandler(priority = EventPriority.MONITOR)

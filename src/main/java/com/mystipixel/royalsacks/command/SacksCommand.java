@@ -25,6 +25,8 @@ import java.util.Map;
  */
 public final class SacksCommand implements TabExecutor {
 
+    static final long MAX_ADMIN_AMOUNT = 1_000_000_000_000L;
+
     private final RoyalSacksPlugin plugin;
 
     public SacksCommand(RoyalSacksPlugin plugin) {
@@ -115,7 +117,8 @@ public final class SacksCommand implements TabExecutor {
         } catch (NumberFormatException e) {
             amount = 0;
         }
-        if (amount <= 0 || service.registry().sackOf(item) == null) {
+        // capped so a typo can't overflow the stored total and fail every later write for that player
+        if (amount <= 0 || amount > MAX_ADMIN_AMOUNT || service.registry().sackOf(item) == null) {
             messages.sendPlain(sender, "admin-usage", Map.of());
             return;
         }

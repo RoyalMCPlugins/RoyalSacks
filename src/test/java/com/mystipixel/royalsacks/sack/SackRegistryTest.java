@@ -131,4 +131,16 @@ class SackRegistryTest {
         assertNull(parse("blank", "items: [stone]\npermission: ''\n" + tiers, warnings).permission());
         assertTrue(warnings.isEmpty(), warnings.toString());
     }
+
+    @Test
+    void theSameCostItemListedTwiceIsOneCostOfBoth() throws Exception {
+        List<String> warnings = new ArrayList<>();
+        SackDefinition sack = parse("mining", """
+                items: [cobblestone]
+                tiers:
+                  small: { capacity: 100, cost: { items: ["diamond 64", "iron_ingot 2", "Diamond 64"] } }
+                """, warnings);
+        assertEquals(List.of(new SackDefinition.ItemCost("diamond", 128), new SackDefinition.ItemCost("iron_ingot", 2)),
+                sack.tiers().get(0).items());
+    }
 }
