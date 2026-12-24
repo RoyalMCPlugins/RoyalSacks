@@ -961,10 +961,12 @@ public final class SackService {
 
     /** For other plugins: takes exactly {@code qty} out of {@code key}'s sack, or nothing; answers on the main thread. */
     public CompletableFuture<Boolean> takeFor(SackKey key, String itemId, long qty) {
-        if (registry.sackOf(itemId) == null) {
-            return CompletableFuture.completedFuture(false);
-        }
-        return takeForSale(key, itemId, qty).thenApplyAsync(ok -> ok, db.mainThread());
+        return takeDirect(key, itemId, qty).thenApplyAsync(ok -> ok, db.mainThread());
+    }
+
+    /** As {@link #takeFor}, but answers on the database thread, so also while the server stops. */
+    public CompletableFuture<Boolean> takeDirect(SackKey key, String itemId, long qty) {
+        return registry.sackOf(itemId) == null ? CompletableFuture.completedFuture(false) : takeForSale(key, itemId, qty);
     }
 
     /** For other plugins: puts back what {@link #takeFor} took, into the same key, ignoring capacity, online or not. */
