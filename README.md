@@ -26,6 +26,9 @@ Requires Paper 26.2 or newer (Java 25).
 - **Sizes.** Every item in a sack holds up to the sack's size (Small holds 2,240 of each). Bigger sizes are
   bought in the sack's menu with coins (Vault) and items from the inventory. A first size with no cost is
   free for everyone; the shipped Small size is.
+- **EconGuard.** Optional. With [EconGuard](https://github.com/RoyalMCPlugins/EconGuard) installed, coins paid for
+  bigger sacks are reported to it as `sacks/upgrade`, and given back ones as `sacks/upgrade-refund`. Sack sales
+  are in its ledger too, as `bazaar/sell`, because RoyalBazaar reports every sale it makes.
 - **Per profile.** With RoyalSkyblock and PlaceholderAPI, each profile has its own sacks, the same way
   RoyalWardrobe scopes wardrobes. A player with no active profile has no sacks, so nothing moves into or out
   of an Ironman profile.

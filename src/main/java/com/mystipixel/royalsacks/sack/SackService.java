@@ -4,6 +4,7 @@ import net.milkbowl.vault.economy.Economy;
 import com.mystipixel.royalcommon.storage.BusyGuard;
 import com.mystipixel.royalcommon.storage.DbExecutor;
 import com.mystipixel.royalsacks.hooks.BazaarHook;
+import com.mystipixel.royalsacks.hooks.EconGuardHook;
 import com.mystipixel.royalsacks.hooks.SkyblockSave;
 import com.mystipixel.royalsacks.hooks.VaultHook;
 import com.mystipixel.royalsacks.item.ItemMatcher;
@@ -54,6 +55,7 @@ public final class SackService {
     private final SackStorage storage;
     private final MessageManager messages;
     private final VaultHook vault;
+    private final EconGuardHook econGuard;
     private final SkyblockSave skyblock;
     private final Logger log;
     private final Supplier<ScopeResolver> scopes;
@@ -94,12 +96,14 @@ public final class SackService {
     private record Finisher(CompletableFuture<Boolean> result, BiConsumer<Boolean, Throwable> finish) {
     }
 
-    public SackService(DbExecutor db, SackStorage storage, MessageManager messages, VaultHook vault, SkyblockSave skyblock,
+    public SackService(DbExecutor db, SackStorage storage, MessageManager messages, VaultHook vault,
+                       EconGuardHook econGuard, SkyblockSave skyblock,
                        Logger log, Supplier<ScopeResolver> scopes) {
         this.db = db;
         this.storage = storage;
         this.messages = messages;
         this.vault = vault;
+        this.econGuard = econGuard;
         this.skyblock = skyblock;
         this.log = log;
         this.scopes = scopes;
@@ -576,6 +580,9 @@ public final class SackService {
             messages.send(player, "need-coins", Map.of("cost", vault.format(next.coins())));
             return;
         }
+        if (paidWith != null) {
+            econGuard.upgradePaid(player, sackId, next.coins());
+        }
         int target = current + 1;
         track(db.submit("upgrade " + sackId + " to " + target + " for " + key,
                 () -> storage.upgrade(key.owner(), key.scope(), sackId, stored, target)), (ok, error) -> {
@@ -611,6 +618,8 @@ public final class SackService {
             log.severe("Could not refund " + coins + " coins to " + player.getName() + " (" + player.getUniqueId()
                     + ") through " + paidWith.getName() + " after a failed " + sackId + " upgrade (" + failure
                     + "); pay them back by hand.");
+        } else {
+            econGuard.upgradeRefunded(player, sackId, coins);
         }
     }
 
