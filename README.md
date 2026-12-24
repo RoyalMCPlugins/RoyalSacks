@@ -16,6 +16,7 @@ Requires Paper 26.2 or newer (Java 25).
   the sack, also when the inventory is full. Whatever doesn't fit stays in the inventory or on the ground as
   normal. Items dropped for another player only (`Item#setOwner`) are left for that player. Players turn this off with
   `/sacks pickup off` (remembered across servers sharing a database).
+  Drops that eco pushes straight into the inventory (Telekinesis) go to the sack too.
 - **Taking items out.** In a sack, left-click an item for one stack, right-click to fill the inventory.
 - **Sizes.** Every item in a sack holds up to the sack's size (Small holds 2,240 of each). Bigger sizes are
   bought in the sack's menu with coins (Vault) and items from the inventory. A first size with no cost is
@@ -23,6 +24,13 @@ Requires Paper 26.2 or newer (Java 25).
 - **Per profile.** With RoyalSkyblock and PlaceholderAPI, each profile has its own sacks, the same way
   RoyalWardrobe scopes wardrobes. A player with no active profile has no sacks, so nothing moves into or out
   of an Ironman profile.
+  RoyalSacks follows RoyalSkyblock's profile and coop events (RoyalSkyblock dev builds and later):
+  - a new profile's sacks are read as soon as the player switches to it;
+  - a switch the player asks for waits while a withdrawal or upgrade is still saving;
+  - a coop member paid out on leaving gets their sacks for that coop, sizes included, on the profile they land on;
+  - with forfeit coop rules, a member who claims a former member's things gets that member's sack contents,
+    and contents nobody claims in time are deleted;
+  - a deleted profile's sacks are deleted (former coop members keep theirs until their payout).
 
 - **Enchanted items.** Each bundled sack also holds the EcoItems enchanted forms of its items
   (`ecoitems:enchanted_cobblestone`, `ecoitems:enchanted_coal_block` in the Mining Sack), the same ids the
