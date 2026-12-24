@@ -122,6 +122,7 @@ public final class RoyalSacksPlugin extends JavaPlugin {
         if (getServer().getPluginManager().isPluginEnabled("PlaceholderAPI")) {
             SacksExpansion placeholders = new SacksExpansion(this, service, getPluginMeta().getVersion());
             placeholders.register();
+            getServer().getPluginManager().registerEvents(placeholders, this);
             this.expansion = placeholders;
         }
         SacksApi.bind(service);

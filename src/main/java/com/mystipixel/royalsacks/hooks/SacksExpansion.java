@@ -9,6 +9,9 @@ import me.clip.placeholderapi.expansion.PlaceholderExpansion;
 import org.bukkit.Bukkit;
 import org.bukkit.OfflinePlayer;
 import org.bukkit.entity.Player;
+import org.bukkit.event.EventHandler;
+import org.bukkit.event.Listener;
+import org.bukkit.event.player.PlayerQuitEvent;
 import org.bukkit.plugin.Plugin;
 
 import java.util.Map;
@@ -23,7 +26,7 @@ import java.util.concurrent.ConcurrentHashMap;
  * Item ids keep their namespace: {@code %royalsacks_amount_ecoitems:enchanted_wheat%}. Only loaded when
  * PlaceholderAPI is.
  */
-public final class SacksExpansion extends PlaceholderExpansion {
+public final class SacksExpansion extends PlaceholderExpansion implements Listener {
 
     // stands in for a null answer (an unknown placeholder), which a ConcurrentHashMap can't hold
     private static final String NONE = new String("");
@@ -80,7 +83,10 @@ public final class SacksExpansion extends PlaceholderExpansion {
                 return "";
             }
             String value = compute(player, params);
-            remember(id, params, value);
+            // kept only for players something asks about from another thread
+            if (cache.containsKey(id)) {
+                remember(id, params, value);
+            }
             return value;
         }
         Map<String, String> known = cache.get(id);
@@ -106,18 +112,27 @@ public final class SacksExpansion extends PlaceholderExpansion {
         }
         try {
             Bukkit.getScheduler().runTask(plugin, () -> refresh(id));
-        } catch (IllegalStateException | IllegalArgumentException disabled) {
+        } catch (RuntimeException disabled) {
+            // the plugin was disabled meanwhile
             refreshQueued.remove(id);
         }
     }
 
-    // main thread: works out again every placeholder the player was asked for, and forgets players who left
+    @EventHandler
+    public void onQuit(PlayerQuitEvent event) {
+        cache.remove(event.getPlayer().getUniqueId());
+    }
+
+    // main thread: works out again every placeholder the player was asked for
     void refresh(UUID id) {
         refreshQueued.remove(id);
-        cache.keySet().removeIf(other -> Bukkit.getPlayer(other) == null);
         Player player = Bukkit.getPlayer(id);
         Map<String, String> known = cache.get(id);
-        if (player == null || known == null) {
+        if (player == null) {
+            cache.remove(id);
+            return;
+        }
+        if (known == null) {
             return;
         }
         for (String params : known.keySet()) {

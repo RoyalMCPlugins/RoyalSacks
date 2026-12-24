@@ -418,6 +418,27 @@ class SackServiceTest {
         return player;
     }
 
+    @Test
+    void anUpgradeThatFinishesWhileTheDatabaseIsReadIsNotRefunded() throws Exception {
+        CompletableFuture<Object> running = new CompletableFuture<>();
+        upgradeAnswer = running;
+        service.stuckWait = java.time.Duration.ofMillis(50);
+        Player player = buying(true, true);
+        // the read still sees the old size, and the write commits right after it
+        when(storage.load(player.getUniqueId(), ScopeResolver.GLOBAL)).thenAnswer(call -> {
+            running.complete(true);
+            return new SackStorage.Snapshot(Map.of(), Map.of("mining", 0));
+        });
+        service.shutdown(java.time.Duration.ofMillis(10));
+        verify(econGuard, never()).upgradeRefunded(any(), any(), org.mockito.ArgumentMatchers.anyDouble());
+    }
+
+    @Test
+    void aSizeThatIsNeitherOldNorNewIsNotRefunded() throws Exception {
+        Player player = stuckUpgradeWaiting(failsDuringTheWait(), 3);
+        verify(econGuard, never()).upgradeRefunded(player, "mining", 500);
+    }
+
     private void setUpAgain() throws Exception {
         tearDown();
         org.mockito.Mockito.reset(vault, econGuard, skyblock);
