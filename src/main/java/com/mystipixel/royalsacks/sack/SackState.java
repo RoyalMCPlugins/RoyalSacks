@@ -17,6 +17,11 @@ public final class SackState {
         this.tiers = new HashMap<>(tiers);
     }
 
+    /** Every item id with a positive amount, including ids no sack lists any more. */
+    public Map<String, Long> contents() {
+        return java.util.Collections.unmodifiableMap(contents);
+    }
+
     public long amount(String itemId) {
         return contents.getOrDefault(itemId, 0L);
     }
