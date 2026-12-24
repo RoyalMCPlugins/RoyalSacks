@@ -19,11 +19,19 @@ import org.bukkit.inventory.PlayerInventory;
 
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.Callable;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.time.Duration;
 import java.sql.SQLDataException;
 import java.sql.SQLException;
@@ -87,14 +95,26 @@ public final class SackService {
     private record Move(SackKey from, SackKey to, boolean tiers) {
     }
 
+    // players whose sack took items they had dropped themselves: saved once the next flush has written the sack,
+    // so a crash can't hand the dropped items back through an older inventory save as well
+    private final Set<UUID> saveDue = new HashSet<>();
+
     // moves the database refused, tried again with each flush
     private final List<Move> retryMoves = new ArrayList<>();
 
     private record Unconfirmed(List<SackStorage.Delta> deltas, CompletableFuture<Void> result) {
     }
 
-    private record Finisher(CompletableFuture<Boolean> result, BiConsumer<Boolean, Throwable> finish) {
+    // landed reads the database to tell whether the write went through (null when it can't); what names it in logs
+    private record Finisher(CompletableFuture<Boolean> result, BiConsumer<Boolean, Throwable> finish,
+                            Callable<Boolean> landed, String what) {
     }
+
+    // how long shutdown() waits, beyond the database thread's own timeout, for a write that was still running
+    static final Duration STUCK_WAIT = Duration.ofSeconds(5);
+    Duration stuckWait = STUCK_WAIT;
+    // how long shutdown() reads the database to tell whether such a write was saved
+    static final Duration LANDED_CHECK = Duration.ofSeconds(2);
 
     public SackService(DbExecutor db, SackStorage storage, MessageManager messages, VaultHook vault,
                        EconGuardHook econGuard, SkyblockSave skyblock,
@@ -246,6 +266,11 @@ public final class SackService {
      * Puts up to {@code amount} of an item the player picked up into their sack. Returns how many went in;
      * the rest stays as it was. Never blocks: sacks not read yet take nothing this time.
      */
+    /** Asks for the player to be saved after the next flush. For items the player dropped that a sack took. */
+    public void saveAfterFlush(Player player) {
+        saveDue.add(player.getUniqueId());
+    }
+
     public int pickup(Player player, String itemId, int amount) {
         if (!pickupEnabled(player)) {
             return 0;
@@ -329,7 +354,26 @@ public final class SackService {
 
     /** Writes everything pending and shows players what their sacks picked up since the last flush. */
     public void flush() {
-        write(pending.drainAll());
+        List<UUID> due = new ArrayList<>(saveDue);
+        saveDue.clear();
+        // the dropped items may sit in a write another action started (a withdrawal drains the player's
+        // changes first), so the save waits for every write still in flight as well
+        List<CompletableFuture<?>> writes = new ArrayList<>();
+        if (!due.isEmpty()) {
+            unconfirmed.values().forEach(u -> writes.add(u.result()));
+        }
+        writes.add(write(pending.drainAll()));
+        CompletableFuture.allOf(writes.toArray(CompletableFuture[]::new)).whenCompleteAsync((ok, error) -> {
+            if (error != null) {
+                saveDue.addAll(due);
+                return;
+            }
+            for (UUID id : due) {
+                if (Bukkit.getPlayer(id) != null) {
+                    skyblock.save(id);
+                }
+            }
+        }, db.mainThread());
         if (!retryMoves.isEmpty()) {
             List<Move> again = new ArrayList<>(retryMoves);
             retryMoves.clear();
@@ -446,8 +490,9 @@ public final class SackService {
             return;
         }
         write(pending.drain(key));
-        track(db.submit("withdraw " + want + " " + itemId + " for " + key,
-                () -> storage.withdraw(key.owner(), key.scope(), itemId, want)), (taken, error) -> {
+        String withdrawal = "withdraw " + want + " " + itemId + " for " + key;
+        track(db.submit(withdrawal, () -> storage.withdraw(key.owner(), key.scope(), itemId, want)), null,
+                withdrawal + " (" + player.getName() + ")", (taken, error) -> {
             busy.exit(id);
             if (error != null) {
                 messages.send(player, "failed");
@@ -468,9 +513,10 @@ public final class SackService {
     }
 
     // runs finish on the main thread when the database answers, or from shutdown() if the plugin is disabled first
-    private void track(CompletableFuture<Boolean> result, BiConsumer<Boolean, Throwable> finish) {
+    private void track(CompletableFuture<Boolean> result, Callable<Boolean> landed, String what,
+                       BiConsumer<Boolean, Throwable> finish) {
         long seq = ++finishSeq;
-        finishing.put(seq, new Finisher(result, finish));
+        finishing.put(seq, new Finisher(result, finish, landed, what));
         result.whenCompleteAsync((value, error) -> {
             Finisher f = finishing.remove(seq);
             if (f != null) {
@@ -584,8 +630,16 @@ public final class SackService {
             econGuard.upgradePaid(player, sackId, next.coins());
         }
         int target = current + 1;
-        track(db.submit("upgrade " + sackId + " to " + target + " for " + key,
-                () -> storage.upgrade(key.owner(), key.scope(), sackId, stored, target)), (ok, error) -> {
+        String upgrade = "upgrade " + sackId + " to " + target + " for " + key;
+        String owed = (paidWith != null ? next.coins() + " coins" : "no coins") + (taken.isEmpty() ? "" : " and " + taken);
+        track(db.submit(upgrade, () -> storage.upgrade(key.owner(), key.scope(), sackId, stored, target)),
+                () -> {
+                    Integer found = storage.load(key.owner(), key.scope()).tiers().get(sackId);
+                    int tier = found == null ? 0 : found;
+                    // anything but the old or the new size (a move meanwhile) can't be told apart
+                    return tier == target ? Boolean.TRUE : tier == stored ? Boolean.FALSE : null;
+                },
+                upgrade + " (" + player.getName() + ", paid " + owed + ")", (ok, error) -> {
             busy.exit(id);
             if (error == null && ok) {
                 SackState now = states.get(key);
@@ -998,13 +1052,9 @@ public final class SackService {
         retryMoves.clear();
         List<Finisher> left = new ArrayList<>(finishing.values());
         finishing.clear();
+        long deadline = System.nanoTime() + stuckWait.toNanos();
         for (Finisher f : left) {
-            CompletableFuture<Boolean> result = f.result();
-            if (result.isDone() && !result.isCompletedExceptionally()) {
-                f.finish().accept(result.join(), null);
-            } else {
-                f.finish().accept(null, new IllegalStateException("not run before shutdown"));
-            }
+            finishAtShutdown(f, deadline);
         }
         for (UUID id : new ArrayList<>(heldRefunds.keySet())) {
             Player player = Bukkit.getPlayer(id);
@@ -1025,6 +1075,65 @@ public final class SackService {
                 log.log(Level.SEVERE, "Could not write sack changes at shutdown; these are lost: " + rest, e);
             }
         }
+    }
+
+    // a write that never ran is undone (refund, nothing handed out); one that was running when the database thread
+    // was stopped may still have been saved, so it is only undone once the database shows it wasn't, and when that
+    // can't be told it is logged for staff instead of refunded
+    private void finishAtShutdown(Finisher f, long deadline) {
+        CompletableFuture<Boolean> result = f.result();
+        if (!result.isDone()) {
+            try {
+                result.get(Math.max(0, deadline - System.nanoTime()), TimeUnit.NANOSECONDS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            } catch (ExecutionException | CancellationException | TimeoutException e) {
+                // looked at below
+            }
+        }
+        if (result.isDone() && !result.isCompletedExceptionally()) {
+            f.finish().accept(result.join(), null);
+            return;
+        }
+        if (result.isCancelled()) {
+            f.finish().accept(null, new IllegalStateException("not run before shutdown"));
+            return;
+        }
+        // the write may still finish while the database is read: only a result known before the read counts
+        boolean doneBeforeCheck = result.isDone();
+        Boolean landed = null;
+        if (f.landed() != null) {
+            // bounded: with SQLite the stuck write may hold the only connection
+            CompletableFuture<Boolean> check = CompletableFuture.supplyAsync(() -> {
+                try {
+                    return f.landed().call();
+                } catch (Exception e) {
+                    throw new CompletionException(e);
+                }
+            });
+            try {
+                landed = check.get(LANDED_CHECK.toMillis(), TimeUnit.MILLISECONDS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            } catch (ExecutionException | TimeoutException e) {
+                log.log(Level.WARNING, "Could not check whether " + f.what() + " was saved", e);
+            }
+        }
+        if (Boolean.TRUE.equals(landed)) {
+            f.finish().accept(true, null);
+            return;
+        }
+        if (!doneBeforeCheck && result.isDone() && !result.isCompletedExceptionally()) {
+            f.finish().accept(result.join(), null);
+            return;
+        }
+        if (doneBeforeCheck && Boolean.FALSE.equals(landed)) {
+            f.finish().accept(null, new IllegalStateException("failed before shutdown"));
+            return;
+        }
+        log.severe("The server stopped while the database was still busy with: " + f.what() + ". It can't be told"
+                + " whether it was saved, so nothing was refunded or handed out. Check this sack after the restart"
+                + " and settle it by hand.");
     }
 
     static int space(PlayerInventory inventory, ItemStack sample) {
