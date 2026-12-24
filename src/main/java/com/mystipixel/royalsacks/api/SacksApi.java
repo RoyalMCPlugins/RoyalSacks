@@ -103,14 +103,25 @@ public final class SacksApi {
      */
     public static CompletableFuture<Boolean> take(Player player, String scope, String itemId, long amount) {
         SackService s = service;
-        if (s == null || amount <= 0 || scope == null) {
-            return CompletableFuture.completedFuture(false);
-        }
-        SackDefinition sack = s.registry().sackOf(itemId);
-        if (sack == null || !sack.usableBy(player)) {
-            return CompletableFuture.completedFuture(false);
-        }
-        return s.takeFor(new SackKey(player.getUniqueId(), scope), itemId, amount);
+        return mayTake(s, player, scope, itemId, amount)
+                ? s.takeFor(new SackKey(player.getUniqueId(), scope), itemId, amount)
+                : CompletableFuture.completedFuture(false);
+    }
+
+    /**
+     * As {@link #take}, but the future completes on the database thread. Use this when an answer that never comes
+     * would lose the items: while the server stops, nothing runs on the main thread any more.
+     */
+    public static CompletableFuture<Boolean> takeDirect(Player player, String scope, String itemId, long amount) {
+        SackService s = service;
+        return mayTake(s, player, scope, itemId, amount)
+                ? s.takeDirect(new SackKey(player.getUniqueId(), scope), itemId, amount)
+                : CompletableFuture.completedFuture(false);
+    }
+
+    private static boolean mayTake(SackService s, Player player, String scope, String itemId, long amount) {
+        SackDefinition sack = s == null || amount <= 0 || scope == null ? null : s.registry().sackOf(itemId);
+        return sack != null && sack.usableBy(player);
     }
 
     /**
