@@ -247,7 +247,7 @@ public final class SackService {
         long room = state.room(sack, itemId);
         if (room <= 0) {
             if (notify) {
-                warnFull(player, sack);
+                warnFull(player, sack, state);
             }
             return 0;
         }
@@ -260,7 +260,11 @@ public final class SackService {
         return accepted;
     }
 
-    private void warnFull(Player player, SackDefinition sack) {
+    private void warnFull(Player player, SackDefinition sack, SackState state) {
+        if (state.tier(sack) <= 0) {
+            // not bought yet (a first size with a cost): it isn't full, and the menu shows how to unlock it
+            return;
+        }
         String marker = player.getUniqueId() + "/" + sack.id();
         long now = System.currentTimeMillis();
         Long last = fullWarned.get(marker);
@@ -291,6 +295,12 @@ public final class SackService {
     }
 
     private CompletableFuture<Void> write(List<SackStorage.Delta> deltas) {
+        return write(deltas, true);
+    }
+
+    // split: after a failure, retry each player's changes on their own, so one bad row (an overflow, a
+    // constraint) can't hold back everyone else's pickups until shutdown
+    private CompletableFuture<Void> write(List<SackStorage.Delta> deltas, boolean split) {
         if (deltas.isEmpty()) {
             return CompletableFuture.completedFuture(null);
         }
@@ -306,10 +316,21 @@ public final class SackService {
         unconfirmed.put(seq, new Unconfirmed(deltas, result));
         return result.whenCompleteAsync((ok, error) -> {
             unconfirmed.remove(seq);
-            if (error != null) {
-                log.log(Level.WARNING, "Could not write " + deltas.size() + " sack changes; retrying with the next flush", error);
-                pending.restore(deltas);
+            if (error == null) {
+                return;
             }
+            Map<SackKey, List<SackStorage.Delta>> byKey = new LinkedHashMap<>();
+            for (SackStorage.Delta d : deltas) {
+                byKey.computeIfAbsent(new SackKey(d.owner(), d.scope()), k -> new ArrayList<>()).add(d);
+            }
+            if (split && byKey.size() > 1 && !closing) {
+                log.log(Level.WARNING, "Could not write " + deltas.size() + " sack changes; retrying each player's on their own", error);
+                byKey.values().forEach(one -> write(one, false));
+                return;
+            }
+            log.log(Level.WARNING, "Could not write " + deltas.size() + " sack changes for " + byKey.keySet()
+                    + "; retrying with the next flush", error);
+            pending.restore(deltas);
         }, db.mainThread()).thenApply(ok -> null);
     }
 
@@ -382,8 +403,9 @@ public final class SackService {
     }
 
     // gives items the database already took out; whatever can't be given goes back into the sack
-    private void hand(Player player, SackKey key, String itemId, long qty) {
-        if (!player.isOnline() || !key.equals(keyFor(player))) {
+    private void hand(Player clicked, SackKey key, String itemId, long qty) {
+        Player player = live(clicked);
+        if (player == null || !key.equals(keyFor(player))) {
             returnToSack(key, itemId, qty);
             return;
         }
@@ -410,6 +432,15 @@ public final class SackService {
             messages.send(player, "withdrew", Map.of("amount", String.format("%,d", given),
                     "item", matcher.displayName(itemId)));
         }
+    }
+
+    /**
+     * The player's current, connected and living object, or null. A database answer can arrive after a relog:
+     * the old object then still reports isOnline() (it looks the player up by UUID) but its inventory is gone.
+     */
+    private static Player live(Player player) {
+        Player now = Bukkit.getPlayer(player.getUniqueId());
+        return now == null || !now.isConnected() || now.isDead() ? null : now;
     }
 
     private void returnToSack(SackKey key, String itemId, long qty) {
@@ -486,8 +517,9 @@ public final class SackService {
                 refresh.run();
                 return;
             }
-            if (paidWith != null) {
-                vault.refund(paidWith, player, next.coins());
+            if (paidWith != null && !vault.refund(paidWith, player, next.coins())) {
+                log.severe("Could not refund " + next.coins() + " coins to " + player.getName() + " (" + player.getUniqueId()
+                        + ") through " + paidWith.getName() + " after a failed " + sackId + " upgrade; pay them back by hand.");
             }
             giveBack(player, key, taken);
             messages.send(player, error == null ? "changed" : "failed");
@@ -497,11 +529,12 @@ public final class SackService {
 
     // refunds items taken for a failed purchase into the inventory they came from, or else into the paying
     // profile's sack; only items no sack holds can't be returned, and those are logged for an admin
-    private void giveBack(Player player, SackKey key, List<ItemStack> items) {
+    private void giveBack(Player clicked, SackKey key, List<ItemStack> items) {
         if (items.isEmpty()) {
             return;
         }
-        if (player.isOnline() && key.equals(keyFor(player))) {
+        Player player = live(clicked);
+        if (player != null && key.equals(keyFor(player))) {
             for (ItemStack rest : player.getInventory().addItem(items.toArray(new ItemStack[0])).values()) {
                 player.getWorld().dropItemNaturally(player.getLocation(), rest);
             }
@@ -513,7 +546,7 @@ public final class SackService {
             if (itemId != null && registry.sackOf(itemId) != null) {
                 returnToSack(key, itemId, item.getAmount());
             } else {
-                log.severe("Could not refund " + item + " to " + player.getName() + " (" + key.scope()
+                log.severe("Could not refund " + item + " to " + clicked.getName() + " (" + key.scope()
                         + "): they left or switched profile before the sack upgrade failed.");
             }
         }

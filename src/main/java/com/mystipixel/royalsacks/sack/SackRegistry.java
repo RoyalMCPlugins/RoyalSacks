@@ -110,7 +110,7 @@ public final class SackRegistry {
 
     // "ecoitems:enchanted_leather 64" -> (ecoitems:enchanted_leather, 64)
     private static List<SackDefinition.ItemCost> itemCosts(String sack, String tier, List<String> lines, Consumer<String> warn) {
-        List<SackDefinition.ItemCost> costs = new ArrayList<>();
+        Map<String, Integer> costs = new LinkedHashMap<>();
         for (String line : lines) {
             String[] parts = line.trim().split("\\s+");
             int amount = 1;
@@ -125,9 +125,12 @@ public final class SackRegistry {
                 warn.accept("Sack '" + sack + "' tier '" + tier + "' has an unreadable item cost '" + line + "'; ignored.");
                 continue;
             }
-            costs.add(new SackDefinition.ItemCost(normalize(parts[0]), amount));
+            // the same item listed twice is one cost of both amounts, or it would be checked twice and taken once
+            costs.merge(normalize(parts[0]), amount, (a, b) -> (int) Math.min(Integer.MAX_VALUE, (long) a + b));
         }
-        return costs;
+        List<SackDefinition.ItemCost> out = new ArrayList<>();
+        costs.forEach((itemId, amount) -> out.add(new SackDefinition.ItemCost(itemId, amount)));
+        return out;
     }
 
     // ids are matched as written except that vanilla ones lose the "minecraft:" prefix and case

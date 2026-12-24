@@ -1,0 +1,188 @@
+package com.mystipixel.royalsacks.sack;
+
+import com.mystipixel.royalcommon.storage.DbExecutor;
+import com.mystipixel.royalcommon.storage.MainThread;
+import com.mystipixel.royalsacks.hooks.SkyblockSave;
+import com.mystipixel.royalsacks.hooks.VaultHook;
+import com.mystipixel.royalsacks.item.ItemMatcher;
+import com.mystipixel.royalsacks.message.MessageManager;
+import com.mystipixel.royalsacks.scope.ScopeResolver;
+import com.mystipixel.royalsacks.storage.SackStorage;
+import org.bukkit.Bukkit;
+import org.bukkit.entity.Player;
+import org.bukkit.inventory.ItemStack;
+import org.bukkit.inventory.PlayerInventory;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.mockito.MockedStatic;
+
+import java.sql.SQLException;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+import java.util.concurrent.Callable;
+import java.util.concurrent.CompletableFuture;
+import java.util.logging.Logger;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.mockStatic;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
+class SackServiceTest {
+
+    private final SackDefinition farming = new SackDefinition("agronomy", "Agronomy", "wheat", List.of("wheat"),
+            List.of(new SackDefinition.Tier("Small", 10_000, 0, List.of())));
+    private SackStorage storage;
+    private ItemMatcher matcher;
+    private SackService service;
+    private MockedStatic<Bukkit> bukkit;
+    private final List<List<SackStorage.Delta>> applied = new ArrayList<>();
+
+    @BeforeEach
+    @SuppressWarnings("unchecked")
+    void setUp() throws Exception {
+        bukkit = mockStatic(Bukkit.class);
+        DbExecutor db = mock(DbExecutor.class);
+        // the database thread runs at once, and its answers arrive on the "main thread" at once
+        when(db.mainThread()).thenReturn(MainThread.direct());
+        when(db.submit(anyString(), any(Callable.class))).thenAnswer(call -> {
+            try {
+                return CompletableFuture.completedFuture(((Callable<Object>) call.getArgument(1)).call());
+            } catch (Exception e) {
+                return CompletableFuture.failedFuture(e);
+            }
+        });
+        storage = mock(SackStorage.class);
+        doAnswer(call -> {
+            applied.add(List.copyOf(call.getArgument(0)));
+            return null;
+        }).when(storage).apply(any());
+        ScopeResolver scopes = mock(ScopeResolver.class);
+        when(scopes.scopeFor(any())).thenReturn(ScopeResolver.GLOBAL);
+        SackRegistry registry = mock(SackRegistry.class);
+        when(registry.sackOf("wheat")).thenReturn(farming);
+        matcher = mock(ItemMatcher.class);
+        service = new SackService(db, storage, mock(MessageManager.class), mock(VaultHook.class), mock(SkyblockSave.class),
+                Logger.getAnonymousLogger(), () -> scopes);
+        service.configure(registry, matcher, new SackService.Settings(true, false, 60_000));
+    }
+
+    @AfterEach
+    void tearDown() {
+        bukkit.close();
+    }
+
+    private Player player(UUID id) {
+        Player player = mock(Player.class);
+        when(player.getUniqueId()).thenReturn(id);
+        when(player.getName()).thenReturn("P" + id.toString().substring(0, 4));
+        when(player.isConnected()).thenReturn(true);
+        PlayerInventory inventory = mock(PlayerInventory.class);
+        when(inventory.getStorageContents()).thenReturn(new ItemStack[36]);
+        when(inventory.addItem(any(ItemStack[].class))).thenReturn(new HashMap<>());
+        when(player.getInventory()).thenReturn(inventory);
+        return player;
+    }
+
+    private Player loaded(long wheat) throws SQLException {
+        UUID id = UUID.randomUUID();
+        Player player = player(id);
+        bukkit.when(() -> Bukkit.getPlayer(id)).thenReturn(player);
+        when(storage.load(id, ScopeResolver.GLOBAL)).thenReturn(new SackStorage.Snapshot(Map.of("wheat", wheat), Map.of()));
+        service.load(new SackKey(id, ScopeResolver.GLOBAL));
+        return player;
+    }
+
+    private ItemStack wheatStacks() {
+        ItemStack stack = mock(ItemStack.class);
+        when(stack.getMaxStackSize()).thenReturn(64);
+        when(stack.getAmount()).thenReturn(64);
+        when(matcher.create("wheat", 1)).thenReturn(stack);
+        when(matcher.create(any(String.class), org.mockito.ArgumentMatchers.intThat(n -> n > 1))).thenReturn(stack);
+        when(matcher.displayName("wheat")).thenReturn("Wheat");
+        return stack;
+    }
+
+    @Test
+    void aBadRowNoLongerHoldsBackOtherPlayersWrites() throws Exception {
+        Player good = loaded(0);
+        Player bad = loaded(0);
+        doAnswer(call -> {
+            List<SackStorage.Delta> deltas = call.getArgument(0);
+            if (deltas.stream().anyMatch(d -> d.owner().equals(bad.getUniqueId()))) {
+                throw new SQLException("BIGINT value is out of range");
+            }
+            applied.add(List.copyOf(deltas));
+            return null;
+        }).when(storage).apply(any());
+        service.give(good, "wheat", 10);
+        service.give(bad, "wheat", 10);
+
+        service.flush();
+
+        assertEquals(1, applied.size(), "the good player's change is written on its own");
+        assertEquals(good.getUniqueId(), applied.get(0).get(0).owner());
+        assertEquals(1, applied.get(0).size());
+    }
+
+    @Test
+    void aWithdrawalThatFinishesAfterARelogGoesToTheNewPlayerObject() throws Exception {
+        Player before = loaded(500);
+        wheatStacks();
+        when(storage.withdraw(before.getUniqueId(), ScopeResolver.GLOBAL, "wheat", 64)).thenAnswer(call -> {
+            // the player relogs while the database works
+            Player after = player(before.getUniqueId());
+            bukkit.when(() -> Bukkit.getPlayer(before.getUniqueId())).thenReturn(after);
+            return true;
+        });
+
+        service.withdraw(before, "wheat", SackService.Withdraw.STACK, () -> { });
+
+        verify(before.getInventory(), never()).addItem(any(ItemStack[].class));
+        Player after = Bukkit.getPlayer(before.getUniqueId());
+        verify(after.getInventory()).addItem(any(ItemStack[].class));
+        assertEquals(436, service.state(new SackKey(before.getUniqueId(), ScopeResolver.GLOBAL)).amount("wheat"));
+    }
+
+    @Test
+    void aWithdrawalThatFinishesAfterTheyLeftGoesBackIntoTheSack() throws Exception {
+        Player player = loaded(500);
+        wheatStacks();
+        when(storage.withdraw(player.getUniqueId(), ScopeResolver.GLOBAL, "wheat", 64)).thenAnswer(call -> {
+            bukkit.when(() -> Bukkit.getPlayer(player.getUniqueId())).thenReturn(null);
+            return true;
+        });
+
+        service.withdraw(player, "wheat", SackService.Withdraw.STACK, () -> { });
+        service.flush();
+
+        verify(player.getInventory(), never()).addItem(any(ItemStack[].class));
+        assertTrue(applied.stream().flatMap(List::stream).anyMatch(d -> d.itemId().equals("wheat") && d.qty() == 64),
+                "the 64 the database took out are written back");
+    }
+
+    @Test
+    void aWithdrawalThatFinishesAfterTheyDiedGoesBackIntoTheSack() throws Exception {
+        Player player = loaded(500);
+        wheatStacks();
+        when(storage.withdraw(player.getUniqueId(), ScopeResolver.GLOBAL, "wheat", 64)).thenAnswer(call -> {
+            when(player.isDead()).thenReturn(true);
+            return true;
+        });
+
+        service.withdraw(player, "wheat", SackService.Withdraw.STACK, () -> { });
+
+        verify(player.getInventory(), never()).addItem(any(ItemStack[].class));
+        assertEquals(500, service.state(new SackKey(player.getUniqueId(), ScopeResolver.GLOBAL)).amount("wheat"));
+    }
+}

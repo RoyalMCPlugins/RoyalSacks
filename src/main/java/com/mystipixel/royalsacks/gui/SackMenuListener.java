@@ -20,6 +20,9 @@ public final class SackMenuListener implements Listener {
     private final Plugin plugin;
     private final SackService service;
     private final SackMenu menu;
+    private final ClickCooldown upgradeClicks = new ClickCooldown(UPGRADE_COOLDOWN_MILLIS, System::currentTimeMillis);
+
+    static final long UPGRADE_COOLDOWN_MILLIS = 1000;
 
     public SackMenuListener(Plugin plugin, SackService service, SackMenu menu) {
         this.plugin = plugin;
@@ -46,10 +49,17 @@ public final class SackMenuListener implements Listener {
             return;
         }
         SackHolder.Action action = holder.action(event.getSlot());
-        if (action == null) {
+        ClickType click = event.getClick();
+        // buttons answer plain and shift clicks only: a double click also sends a DOUBLE_CLICK, and number
+        // keys or Q over a button aren't meant as a press
+        if (action == null || !(click == ClickType.LEFT || click == ClickType.RIGHT
+                || click == ClickType.SHIFT_LEFT || click == ClickType.SHIFT_RIGHT)) {
             return;
         }
-        ClickType click = event.getClick();
+        // the menu redraws the next size into the same slot, so a quick second click would buy that one too
+        if (action instanceof SackHolder.Upgrade && !upgradeClicks.tryAcquire(player.getUniqueId())) {
+            return;
+        }
         // next tick: opening another inventory inside a click event leaves the client out of sync
         plugin.getServer().getScheduler().runTask(plugin, () -> act(player, holder, action, click));
     }
@@ -61,11 +71,9 @@ public final class SackMenuListener implements Listener {
         switch (action) {
             case SackHolder.Open open -> menu.openSack(player, open.sackId(), 0);
             case SackHolder.Take take -> {
-                if (click.isLeftClick() || click.isRightClick()) {
-                    SackService.Withdraw mode = click.isRightClick() || click.isShiftClick()
-                            ? SackService.Withdraw.FILL : SackService.Withdraw.STACK;
-                    service.withdraw(player, take.itemId(), mode, () -> menu.refresh(player));
-                }
+                SackService.Withdraw mode = click.isRightClick() || click.isShiftClick()
+                        ? SackService.Withdraw.FILL : SackService.Withdraw.STACK;
+                service.withdraw(player, take.itemId(), mode, () -> menu.refresh(player));
             }
             case SackHolder.Upgrade upgrade -> service.upgrade(player, upgrade.sackId(), () -> menu.refresh(player));
             case SackHolder.Page page -> menu.openSack(player, holder.sackId(), page.page());
