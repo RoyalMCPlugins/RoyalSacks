@@ -20,7 +20,7 @@ Requires Paper 26.2 or newer (Java 25).
 - **Taking items out.** In a sack, left-click an item for one stack, right-click to fill the inventory.
 - **Putting items in.** "Put inventory into sacks" in the menu, or `/sacks insert [sack]`, moves every stack a
   sack holds from the inventory into it.
-- **Selling.** With RoyalBazaar (a version that sells from storage), "Sell sacks now" in the menu, "Sell this
+- **Selling.** With RoyalBazaar 2026.52.2 or later, "Sell sacks now" in the menu, "Sell this
   sack" in a sack, or `/sacks sell [sack]` sells the contents to the Bazaar's buy orders. The Bazaar runs its
   usual checks (permission, Ironman, frozen items...); what it can't sell stays in the sack.
 - **Sizes.** Every item in a sack holds up to the sack's size (Small holds 2,240 of each). Bigger sizes are
@@ -32,7 +32,7 @@ Requires Paper 26.2 or newer (Java 25).
 - **Per profile.** With RoyalSkyblock and PlaceholderAPI, each profile has its own sacks, the same way
   RoyalWardrobe scopes wardrobes. A player with no active profile has no sacks, so nothing moves into or out
   of an Ironman profile.
-  RoyalSacks follows RoyalSkyblock's profile and coop events (RoyalSkyblock dev builds and later):
+  RoyalSacks follows RoyalSkyblock's profile and coop events (RoyalSkyblock 2026.52.1 and later):
   - a new profile's sacks are read as soon as the player switches to it;
   - a switch the player asks for waits while a withdrawal or upgrade is still saving;
   - a coop member paid out on leaving gets their sacks for that coop, sizes included, on the profile they land on;
