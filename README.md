@@ -13,15 +13,32 @@ Requires Paper 26.2 or newer (Java 25).
 - **Sacks** are files in `plugins/RoyalSacks/sacks/`. Each lists the items it holds and its sizes. Five ship
   by default: Agronomy, Mining, Combat, Foraging and Fishing.
 - **Pickup.** When a player picks up an item that one of their sacks holds and the sack has room, it goes into
-  the sack. Whatever doesn't fit stays in the inventory as normal. Players turn this off with
+  the sack, also when the inventory is full. Whatever doesn't fit stays in the inventory or on the ground as
+  normal. Items dropped for another player only (`Item#setOwner`) are left for that player. Players turn this off with
   `/sacks pickup off` (remembered across servers sharing a database).
+  Drops that eco pushes straight into the inventory (Telekinesis) go to the sack too.
 - **Taking items out.** In a sack, left-click an item for one stack, right-click to fill the inventory.
+- **Putting items in.** "Put inventory into sacks" in the menu, or `/sacks insert [sack]`, moves every stack a
+  sack holds from the inventory into it.
+- **Selling.** With RoyalBazaar 2026.52.2 or later, "Sell sacks now" in the menu, "Sell this
+  sack" in a sack, or `/sacks sell [sack]` sells the contents to the Bazaar's buy orders. The Bazaar runs its
+  usual checks (permission, Ironman, frozen items...); what it can't sell stays in the sack.
 - **Sizes.** Every item in a sack holds up to the sack's size (Small holds 2,240 of each). Bigger sizes are
   bought in the sack's menu with coins (Vault) and items from the inventory. A first size with no cost is
   free for everyone; the shipped Small size is.
+- **EconGuard.** Optional. With [EconGuard](https://github.com/RoyalMCPlugins/EconGuard) installed, coins paid for
+  bigger sacks are reported to it as `sacks/upgrade`, and given back ones as `sacks/upgrade-refund`. Sack sales
+  are in its ledger too, as `bazaar/sell`, because RoyalBazaar reports every sale it makes.
 - **Per profile.** With RoyalSkyblock and PlaceholderAPI, each profile has its own sacks, the same way
   RoyalWardrobe scopes wardrobes. A player with no active profile has no sacks, so nothing moves into or out
   of an Ironman profile.
+  RoyalSacks follows RoyalSkyblock's profile and coop events (RoyalSkyblock 2026.52.1 and later):
+  - a new profile's sacks are read as soon as the player switches to it;
+  - a switch the player asks for waits while a withdrawal or upgrade is still saving;
+  - a coop member paid out on leaving gets their sacks for that coop, sizes included, on the profile they land on;
+  - with forfeit coop rules, a member who claims a former member's things gets that member's sack contents,
+    and contents nobody claims in time are deleted;
+  - a deleted profile's sacks are deleted (former coop members keep theirs until their payout).
 
 - **Enchanted items.** Each bundled sack also holds the EcoItems enchanted forms of its items
   (`ecoitems:enchanted_cobblestone`, `ecoitems:enchanted_coal_block` in the Mining Sack), the same ids the
@@ -42,6 +59,8 @@ RoyalItems installed, its dressed vanilla drops count as the plain item, and wit
 |---|---|---|
 | `/sacks` | `royalsacks.use` | Open your sacks |
 | `/sacks pickup [on\|off]` | `royalsacks.use` | Toggle auto-pickup |
+| `/sacks insert [sack]` | `royalsacks.use` | Move inventory items into sacks |
+| `/sacks sell [sack]` | `royalsacks.use` | Sell sack contents on RoyalBazaar |
 | `/sacks reload` | `royalsacks.admin` | Reload config, messages, menus and sacks |
 | `/sacks admin give <player> <item> <amount>` | `royalsacks.admin` | Add to a player's current sacks (ignores size) |
 | `/sacks admin take <player> <item> <amount>` | `royalsacks.admin` | Remove from a player's current sacks |
@@ -57,6 +76,11 @@ RoyalItems installed, its dressed vanilla drops count as the plain item, and wit
 | `messages.yml` | chat text |
 
 An item may be in one sack only; a second sack listing it logs a warning and skips it.
+
+The plugin never rewrites `sacks/` or `menus.yml` once they exist, so after an update new default items and
+menu buttons (such as Insert and Sell) don't appear on their own. At startup it logs which default items are in
+none of your sacks and which buttons your `menus.yml` lacks; copy them from the jar's files, or delete a file to
+get the new default.
 
 ## Storage
 
@@ -86,6 +110,11 @@ can call them by reflection:
   RoyalMinions uses it when a player collects from a minion.
 - `long amount(Player, String itemId)`: what the player's current sacks hold, or -1 if not loaded.
 - `String itemId(ItemStack)`: the sack item id a stack counts as, or null.
+- `long room(Player, String itemId)`: how many more fit, or -1 if not known.
+- `String scope(Player)`, then `CompletableFuture<Boolean> take(Player, String scope, String itemId, long amount)`:
+  removes exactly that many from the sack in the database, or nothing; true once removed (main thread). The
+  caller then owns the items. `putBack(UUID owner, String scope, String itemId, long amount)` returns them to the
+  same sack, ignoring its size, if the caller can't use them.
 
 ## Building
 

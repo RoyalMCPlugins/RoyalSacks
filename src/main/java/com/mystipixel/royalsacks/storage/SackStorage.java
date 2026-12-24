@@ -217,6 +217,98 @@ public final class SackStorage {
         });
     }
 
+    /**
+     * Moves everything stored under one owner and scope onto another, adding to what is there, in one
+     * transaction; with {@code tiers}, the target keeps the higher of the two sizes of each sack. Repeating it
+     * finds nothing left to move. Returns how many items moved.
+     */
+    public long move(UUID fromOwner, String fromScope, UUID toOwner, String toScope, boolean tiers) throws SQLException {
+        if (fromOwner.equals(toOwner) && fromScope.equals(toScope)) {
+            return 0;
+        }
+        String addContents = dialect == Dialect.MYSQL
+                ? "INSERT INTO sack_contents (owner, scope, item_id, qty) VALUES (?, ?, ?, ?) "
+                + "ON DUPLICATE KEY UPDATE qty = qty + VALUES(qty)"
+                : "INSERT INTO sack_contents (owner, scope, item_id, qty) VALUES (?, ?, ?, ?) "
+                + "ON CONFLICT(owner, scope, item_id) DO UPDATE SET qty = qty + excluded.qty";
+        String keepHigher = dialect == Dialect.MYSQL
+                ? "INSERT INTO sack_tiers (owner, scope, sack_id, tier) VALUES (?, ?, ?, ?) "
+                + "ON DUPLICATE KEY UPDATE tier = GREATEST(tier, VALUES(tier))"
+                : "INSERT INTO sack_tiers (owner, scope, sack_id, tier) VALUES (?, ?, ?, ?) "
+                + "ON CONFLICT(owner, scope, sack_id) DO UPDATE SET tier = MAX(tier, excluded.tier)";
+        String lock = dialect == Dialect.MYSQL ? " FOR UPDATE" : "";
+        return db.inTransaction(tx -> {
+            Connection c = tx.connection();
+            long moved = 0;
+            Map<String, Long> contents = new HashMap<>();
+            // locked on MySQL, so another server's deposit can't land between the read and the delete
+            try (PreparedStatement st = c.prepareStatement(
+                    "SELECT item_id, qty FROM sack_contents WHERE owner = ? AND scope = ? AND qty > 0" + lock)) {
+                st.setString(1, fromOwner.toString());
+                st.setString(2, fromScope);
+                try (ResultSet rs = st.executeQuery()) {
+                    while (rs.next()) {
+                        contents.put(rs.getString(1), rs.getLong(2));
+                    }
+                }
+            }
+            try (PreparedStatement st = c.prepareStatement(addContents)) {
+                for (Map.Entry<String, Long> e : contents.entrySet()) {
+                    st.setString(1, toOwner.toString());
+                    st.setString(2, toScope);
+                    st.setString(3, e.getKey());
+                    st.setLong(4, e.getValue());
+                    st.addBatch();
+                    moved += e.getValue();
+                }
+                st.executeBatch();
+            }
+            if (tiers) {
+                Map<String, Integer> sizes = new HashMap<>();
+                try (PreparedStatement st = c.prepareStatement(
+                        "SELECT sack_id, tier FROM sack_tiers WHERE owner = ? AND scope = ? AND tier > 0" + lock)) {
+                    st.setString(1, fromOwner.toString());
+                    st.setString(2, fromScope);
+                    try (ResultSet rs = st.executeQuery()) {
+                        while (rs.next()) {
+                            sizes.put(rs.getString(1), rs.getInt(2));
+                        }
+                    }
+                }
+                try (PreparedStatement st = c.prepareStatement(keepHigher)) {
+                    for (Map.Entry<String, Integer> e : sizes.entrySet()) {
+                        st.setString(1, toOwner.toString());
+                        st.setString(2, toScope);
+                        st.setString(3, e.getKey());
+                        st.setInt(4, e.getValue());
+                        st.addBatch();
+                    }
+                    st.executeBatch();
+                }
+            }
+            deleteRows(c, fromOwner, fromScope, tiers);
+            return moved;
+        });
+    }
+
+    /** Removes everything stored under one owner and scope (a deleted profile). */
+    public void delete(UUID owner, String scope) throws SQLException {
+        db.inTransaction(tx -> {
+            deleteRows(tx.connection(), owner, scope, true);
+            return null;
+        });
+    }
+
+    private static void deleteRows(Connection c, UUID owner, String scope, boolean tiers) throws SQLException {
+        for (String table : tiers ? List.of("sack_contents", "sack_tiers") : List.of("sack_contents")) {
+            try (PreparedStatement st = c.prepareStatement("DELETE FROM " + table + " WHERE owner = ? AND scope = ?")) {
+                st.setString(1, owner.toString());
+                st.setString(2, scope);
+                st.executeUpdate();
+            }
+        }
+    }
+
     public boolean pickupEnabled(UUID owner, boolean fallback) throws SQLException {
         try (Connection c = dataSource.getConnection();
              PreparedStatement st = c.prepareStatement("SELECT pickup FROM sack_players WHERE owner = ?")) {

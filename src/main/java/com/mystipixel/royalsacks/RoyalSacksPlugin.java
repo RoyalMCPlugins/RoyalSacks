@@ -7,9 +7,13 @@ import com.mystipixel.royalsacks.command.SacksCommand;
 import com.mystipixel.royalsacks.gui.SackHolder;
 import com.mystipixel.royalsacks.gui.SackMenu;
 import com.mystipixel.royalsacks.gui.SackMenuListener;
+import com.mystipixel.royalsacks.hooks.BazaarHook;
+import com.mystipixel.royalsacks.hooks.EconGuardHook;
 import com.mystipixel.royalsacks.hooks.SacksExpansion;
 import com.mystipixel.royalsacks.hooks.RoyalItemsBridge;
+import com.mystipixel.royalsacks.hooks.SkyblockEvents;
 import com.mystipixel.royalsacks.hooks.SkyblockSave;
+import com.mystipixel.royalsacks.hooks.TelekinesisListener;
 import com.mystipixel.royalsacks.hooks.VaultHook;
 import com.mystipixel.royalsacks.item.ItemMatcher;
 import com.mystipixel.royalsacks.message.MessageManager;
@@ -17,16 +21,24 @@ import com.mystipixel.royalsacks.sack.PickupListener;
 import com.mystipixel.royalsacks.sack.SackDefinition;
 import com.mystipixel.royalsacks.sack.SackRegistry;
 import com.mystipixel.royalsacks.sack.SackService;
+import com.mystipixel.royalsacks.sack.TierOrderCheck;
 import com.mystipixel.royalsacks.scope.ScopeResolver;
 import com.mystipixel.royalsacks.storage.SackStorage;
 import com.mystipixel.royalsacks.util.BundledYaml;
+import com.mystipixel.royalsacks.util.UpgradeNotes;
 import org.bukkit.configuration.ConfigurationSection;
+import org.bukkit.configuration.file.YamlConfiguration;
 import org.bukkit.entity.Player;
 import org.bukkit.plugin.java.JavaPlugin;
 import org.bukkit.scheduler.BukkitTask;
 
 import java.io.File;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.InputStreamReader;
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
@@ -78,8 +90,12 @@ public final class RoyalSacksPlugin extends JavaPlugin {
         if (!vault.setup()) {
             getLogger().info("No Vault economy found; sack tiers that cost coins can't be bought.");
         }
-        this.service = new SackService(db, storage, messages, vault, new SkyblockSave(), getLogger(), () -> scopes);
-        this.menu = new SackMenu(service, messages, BundledYaml.load(this, "menus.yml"));
+        EconGuardHook econGuard = new EconGuardHook(getLogger());
+        if (econGuard.isPresent()) {
+            getLogger().info("EconGuard detected: coins paid for bigger sacks are reported to it.");
+        }
+        this.service = new SackService(db, storage, messages, vault, econGuard, new SkyblockSave(), getLogger(), () -> scopes);
+        this.menu = new SackMenu(service, messages, BundledYaml.load(this, "menus.yml"), new BazaarHook());
         // eco plugins register their items a few ticks after the server finishes starting, so EcoItems ids
         // don't resolve yet: load quietly now, then retry until they appear
         boolean eco = getServer().getPluginManager().isPluginEnabled("eco");
@@ -89,7 +105,17 @@ public final class RoyalSacksPlugin extends JavaPlugin {
         }
 
         getServer().getPluginManager().registerEvents(new PickupListener(service), this);
+        if (eco) {
+            // eco's telekinetic drops go straight into the inventory, past the pickup listener
+            getServer().getPluginManager().registerEvents(new TelekinesisListener(service), this);
+        }
         getServer().getPluginManager().registerEvents(new SackMenuListener(this, service, menu), this);
+        if (getServer().getPluginManager().isPluginEnabled("RoyalSkyblock")) {
+            int hooked = new SkyblockEvents(this, service, messages).register();
+            if (hooked > 0) {
+                getLogger().info("Following " + hooked + " RoyalSkyblock profile and coop events.");
+            }
+        }
         SacksCommand command = new SacksCommand(this);
         getCommand("sacks").setExecutor(command);
         getCommand("sacks").setTabCompleter(command);
@@ -106,6 +132,30 @@ public final class RoyalSacksPlugin extends JavaPlugin {
         }
         getLogger().info("RoyalSacks enabled with " + service.registry().all().size() + " sacks holding "
                 + service.registry().items().size() + " items.");
+        upgradeNotes();
+    }
+
+    private void upgradeNotes() {
+        List<YamlConfiguration> bundled = new ArrayList<>();
+        for (String sack : BUNDLED_SACKS) {
+            YamlConfiguration yaml = bundled("sacks/" + sack + ".yml");
+            if (yaml != null) {
+                bundled.add(yaml);
+            }
+        }
+        YamlConfiguration menus = bundled("menus.yml");
+        List<String> buttons = menus == null ? List.of() : UpgradeNotes.missingButtons(menus,
+                YamlConfiguration.loadConfiguration(new File(getDataFolder(), "menus.yml")));
+        UpgradeNotes.log(UpgradeNotes.missingItems(bundled, service.registry().items()), buttons, getLogger()::info);
+    }
+
+    private YamlConfiguration bundled(String path) {
+        try (InputStream in = getResource(path)) {
+            return in == null ? null
+                    : YamlConfiguration.loadConfiguration(new InputStreamReader(in, StandardCharsets.UTF_8));
+        } catch (IOException e) {
+            return null;
+        }
     }
 
     @Override
@@ -161,6 +211,7 @@ public final class RoyalSacksPlugin extends JavaPlugin {
         this.scopes = new ScopeResolver(getConfig().getString("sacks.scope-placeholder", "%royalskyblock_profile_id%"),
                 scopes);
         SackRegistry registry = SackRegistry.load(new File(getDataFolder(), "sacks"), getLogger()::warning);
+        TierOrderCheck.check(registry, new File(getDataFolder(), "data/size-order.yml"), getLogger()::warning);
         Set<String> ids = new LinkedHashSet<>(registry.items());
         for (SackDefinition sack : registry.all()) {
             ids.add(SackRegistry.normalize(sack.icon()));

@@ -41,6 +41,12 @@ public final class SacksExpansion extends PlaceholderExpansion {
         return version;
     }
 
+    // survive /papi reload, which drops every expansion that doesn't persist; unregistered in onDisable
+    @Override
+    public boolean persist() {
+        return true;
+    }
+
     @Override
     public String getRequiredPlugin() {
         return "RoyalSacks";

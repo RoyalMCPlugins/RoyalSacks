@@ -110,4 +110,44 @@ class SackStorageTest {
         storage = SackStorage.sqlite(new File(dir.toFile(), "sacks.db"));
         assertEquals(4L, storage.load(owner, "s").contents().get("wheat"));
     }
+
+    @Test
+    void moveAddsContentsKeepsTheHigherSizeAndCanBeRepeated() throws Exception {
+        UUID other = UUID.randomUUID();
+        storage.apply(List.of(new SackStorage.Delta(owner, "coop", "wheat", 100),
+                new SackStorage.Delta(owner, "coop", "carrot", 7),
+                new SackStorage.Delta(owner, "solo", "wheat", 5)));
+        storage.upgrade(owner, "coop", "agronomy", 0, 3);
+        storage.upgrade(owner, "solo", "agronomy", 0, 1);
+        storage.upgrade(owner, "solo", "mining", 0, 2);
+
+        assertEquals(107, storage.move(owner, "coop", owner, "solo", true));
+        assertEquals(0, storage.move(owner, "coop", owner, "solo", true), "a repeated payout moves nothing");
+
+        SackStorage.Snapshot solo = storage.load(owner, "solo");
+        assertEquals(105L, solo.contents().get("wheat"));
+        assertEquals(7L, solo.contents().get("carrot"));
+        assertEquals(3, solo.tiers().get("agronomy"));
+        assertEquals(2, solo.tiers().get("mining"));
+        assertTrue(storage.load(owner, "coop").contents().isEmpty());
+        assertTrue(storage.load(owner, "coop").tiers().isEmpty());
+
+        storage.apply(List.of(new SackStorage.Delta(other, "coop", "wheat", 9)));
+        storage.upgrade(other, "coop", "agronomy", 0, 4);
+        storage.move(other, "coop", owner, "coop", false);
+        assertEquals(9L, storage.load(owner, "coop").contents().get("wheat"));
+        assertTrue(storage.load(owner, "coop").tiers().isEmpty(), "a forfeit claim moves contents, not sizes");
+        assertTrue(storage.load(other, "coop").tiers().containsKey("agronomy"));
+    }
+
+    @Test
+    void deleteRemovesOneScopeOnly() throws Exception {
+        storage.apply(List.of(new SackStorage.Delta(owner, "gone", "wheat", 10),
+                new SackStorage.Delta(owner, "kept", "wheat", 1)));
+        storage.upgrade(owner, "gone", "agronomy", 0, 2);
+        storage.delete(owner, "gone");
+        assertTrue(storage.load(owner, "gone").contents().isEmpty());
+        assertTrue(storage.load(owner, "gone").tiers().isEmpty());
+        assertEquals(1L, storage.load(owner, "kept").contents().get("wheat"));
+    }
 }

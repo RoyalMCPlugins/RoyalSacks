@@ -20,10 +20,12 @@ import java.util.Locale;
 import java.util.Map;
 
 /**
- * {@code /sacks [pickup [on|off]]}, and for admins {@code /sacks reload} and
+ * {@code /sacks [pickup [on|off]|insert [sack]|sell [sack]]}, and for admins {@code /sacks reload} and
  * {@code /sacks admin <give|take|view> <player> [item] [amount]}.
  */
 public final class SacksCommand implements TabExecutor {
+
+    static final long MAX_ADMIN_AMOUNT = 1_000_000_000_000L;
 
     private final RoyalSacksPlugin plugin;
 
@@ -61,6 +63,22 @@ public final class SacksCommand implements TabExecutor {
                 }
                 plugin.reload();
                 messages.send(sender, "reloaded");
+            }
+            case "insert", "sell" -> {
+                if (!(sender instanceof Player player)) {
+                    messages.send(sender, "players-only");
+                    return true;
+                }
+                String sackId = args.length > 1 ? args[1].toLowerCase(Locale.ROOT) : null;
+                if (sackId != null && service.registry().get(sackId) == null) {
+                    messages.sendPlain(sender, "usage", Map.of("label", label));
+                    return true;
+                }
+                if (sub.equals("insert")) {
+                    service.insert(player, sackId, () -> menu.refresh(player));
+                } else {
+                    service.sell(player, sackId, menu.bazaar(), () -> menu.refresh(player));
+                }
             }
             case "admin" -> admin(sender, args);
             default -> messages.sendPlain(sender, "usage", Map.of("label", label));
@@ -102,6 +120,13 @@ public final class SacksCommand implements TabExecutor {
                     }
                 }
             }
+            // items stored before they were removed from a sack file: the menu can't show them
+            state.contents().forEach((item, amount) -> {
+                if (service.registry().sackOf(item) == null) {
+                    messages.sendPlain(sender, "admin-view-line", Map.of("sack", messages.get("admin-view-unlisted"),
+                            "item", item, "amount", String.format("%,d", amount)));
+                }
+            });
             return;
         }
         if (args.length < 5 || !(action.equals("give") || action.equals("take"))) {
@@ -115,7 +140,10 @@ public final class SacksCommand implements TabExecutor {
         } catch (NumberFormatException e) {
             amount = 0;
         }
-        if (amount <= 0 || service.registry().sackOf(item) == null) {
+        // capped so a typo can't overflow the stored total and fail every later write for that player
+        // take also accepts an id no sack lists any more, to clear what the menu can't show
+        boolean listed = service.registry().sackOf(item) != null;
+        if (amount <= 0 || amount > MAX_ADMIN_AMOUNT || (!listed && !action.equals("take"))) {
             messages.sendPlain(sender, "admin-usage", Map.of());
             return;
         }
@@ -133,10 +161,14 @@ public final class SacksCommand implements TabExecutor {
         boolean admin = sender.hasPermission("royalsacks.admin");
         if (args.length == 1) {
             options.add("pickup");
+            options.add("insert");
+            options.add("sell");
             if (admin) {
                 options.add("reload");
                 options.add("admin");
             }
+        } else if (args.length == 2 && (args[0].equalsIgnoreCase("insert") || args[0].equalsIgnoreCase("sell"))) {
+            plugin.service().registry().all().forEach(s -> options.add(s.id()));
         } else if (args.length == 2 && args[0].equalsIgnoreCase("pickup")) {
             options.addAll(List.of("on", "off"));
         } else if (admin && args.length == 2 && args[0].equalsIgnoreCase("admin")) {

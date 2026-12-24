@@ -37,6 +37,17 @@ main:
     slot: 32
     material: barrier
     name: "&cClose"
+  insert:
+    slot: 28
+    material: chest_minecart
+    name: "&aPut inventory into sacks"
+    lore: ["&7Moves everything a sack holds", "&7from your inventory into it.", "", "&eClick to move"]
+  # shown only when RoyalBazaar is installed
+  sell:
+    slot: 34
+    material: gold_ingot
+    name: "&6Sell sacks now"
+    lore: ["&7Sells everything in your sacks", "&7to the Bazaar's buy orders.", "", "&eClick to sell"]
 
 # shown as the size of a sack that isn't unlocked
 locked-tier: "&cLocked"
@@ -81,6 +92,17 @@ sack:
     slot: 45
     material: arrow
     name: "&7Back to sacks"
+  insert:
+    slot: 47
+    material: chest_minecart
+    name: "&aPut inventory into this sack"
+    lore: ["&7Moves every {sack} &7item", "&7from your inventory into it.", "", "&eClick to move"]
+  # shown only when RoyalBazaar is installed
+  sell:
+    slot: 51
+    material: gold_ingot
+    name: "&6Sell this sack"
+    lore: ["&7Sells everything in this sack", "&7to the Bazaar's buy orders.", "", "&eClick to sell"]
 
 # lines for the {cost} of an upgrade
 cost-coins: "&8- &6{cost}"

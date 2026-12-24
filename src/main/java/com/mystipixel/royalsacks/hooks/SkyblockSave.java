@@ -1,11 +1,15 @@
 package com.mystipixel.royalsacks.hooks;
 
+import org.bukkit.Bukkit;
+import org.bukkit.entity.Player;
+
 import java.lang.reflect.Method;
 import java.util.UUID;
 
 /**
  * Asks RoyalSkyblock to save a player's profile now, after items moved between a sack and their inventory,
- * so a crash can't roll the inventory back behind the sack. A no-op without RoyalSkyblock.
+ * so a crash can't roll the inventory back behind the sack. Without RoyalSkyblock the server's own player
+ * file is saved instead. Main thread.
  */
 public final class SkyblockSave {
 
@@ -23,13 +27,17 @@ public final class SkyblockSave {
     }
 
     public void save(UUID player) {
-        if (savePlayerNow == null) {
-            return;
+        if (savePlayerNow != null && Bukkit.getPluginManager().isPluginEnabled("RoyalSkyblock")) {
+            try {
+                savePlayerNow.invoke(null, player);
+                return;
+            } catch (ReflectiveOperationException e) {
+                // RoyalSkyblock disabled since startup: save the player file below
+            }
         }
-        try {
-            savePlayerNow.invoke(null, player);
-        } catch (ReflectiveOperationException e) {
-            // RoyalSkyblock disabled since startup; its next autosave covers it
+        Player online = Bukkit.getPlayer(player);
+        if (online != null) {
+            online.saveData();
         }
     }
 }

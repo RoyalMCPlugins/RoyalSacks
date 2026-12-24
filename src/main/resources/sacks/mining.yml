@@ -4,6 +4,7 @@ display: "&7Mining Sack"
 icon: iron_pickaxe
 items:
   - cobblestone
+  - cobbled_deepslate
   - stone
   - coal
   - raw_iron
