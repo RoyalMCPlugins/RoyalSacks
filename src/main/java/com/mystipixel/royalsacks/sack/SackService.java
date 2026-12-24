@@ -23,7 +23,9 @@ import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.time.Duration;
+import java.sql.SQLDataException;
 import java.sql.SQLException;
+import java.sql.SQLIntegrityConstraintViolationException;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
@@ -72,6 +74,11 @@ public final class SackService {
     private final Map<Long, Finisher> finishing = new LinkedHashMap<>();
     private long finishSeq;
     private boolean closing;
+
+    private record HeldRefund(SackKey key, List<ItemStack> items) {
+    }
+
+    private final Map<UUID, HeldRefund> heldRefunds = new HashMap<>();
 
     private record Unconfirmed(List<SackStorage.Delta> deltas, CompletableFuture<Void> result) {
     }
@@ -141,6 +148,7 @@ public final class SackService {
     /** Writes what is pending for the player and forgets their sacks on this server. */
     public void quit(Player player) {
         UUID id = player.getUniqueId();
+        releaseHeld(id, player.getName());
         List<SackKey> keys = new ArrayList<>();
         for (SackKey key : states.keySet()) {
             if (key.owner().equals(id)) {
@@ -323,15 +331,35 @@ public final class SackService {
             for (SackStorage.Delta d : deltas) {
                 byKey.computeIfAbsent(new SackKey(d.owner(), d.scope()), k -> new ArrayList<>()).add(d);
             }
-            if (split && byKey.size() > 1 && !closing) {
+            if (split && byKey.size() > 1 && !closing && dataError(error)) {
                 log.log(Level.WARNING, "Could not write " + deltas.size() + " sack changes; retrying each player's on their own", error);
                 byKey.values().forEach(one -> write(one, false));
                 return;
             }
-            log.log(Level.WARNING, "Could not write " + deltas.size() + " sack changes for " + byKey.keySet()
-                    + "; retrying with the next flush", error);
+            if (split) {
+                log.log(Level.WARNING, "Could not write " + deltas.size() + " sack changes; retrying with the next flush", error);
+            } else {
+                // the batch's stack trace is already logged
+                log.warning("Could not write " + deltas.size() + " sack changes for " + byKey.keySet()
+                        + "; retrying with the next flush: " + error);
+            }
             pending.restore(deltas);
         }, db.mainThread()).thenApply(ok -> null);
+    }
+
+    // a problem with the values written (SQLSTATE class 22 data, 23 integrity), not with the connection: worth
+    // retrying player by player, where an outage would only fail once per player
+    static boolean dataError(Throwable error) {
+        for (Throwable t = error; t != null; t = t.getCause()) {
+            if (t instanceof SQLDataException || t instanceof SQLIntegrityConstraintViolationException) {
+                return true;
+            }
+            if (t instanceof SQLException sql && sql.getSQLState() != null
+                    && (sql.getSQLState().startsWith("22") || sql.getSQLState().startsWith("23"))) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /** Takes a stack, or as much as fits, of {@code itemId} out of the player's sack into their inventory. */
@@ -517,9 +545,8 @@ public final class SackService {
                 refresh.run();
                 return;
             }
-            if (paidWith != null && !vault.refund(paidWith, player, next.coins())) {
-                log.severe("Could not refund " + next.coins() + " coins to " + player.getName() + " (" + player.getUniqueId()
-                        + ") through " + paidWith.getName() + " after a failed " + sackId + " upgrade; pay them back by hand.");
+            if (paidWith != null) {
+                refundCoins(paidWith, player, next.coins(), sackId);
             }
             giveBack(player, key, taken);
             messages.send(player, error == null ? "changed" : "failed");
@@ -527,10 +554,31 @@ public final class SackService {
         });
     }
 
+    private void refundCoins(Economy paidWith, Player player, double coins, String sackId) {
+        String failure;
+        try {
+            failure = vault.refund(paidWith, player, coins) ? null : "the economy refused the deposit";
+        } catch (RuntimeException | LinkageError e) {
+            // an economy that throws (or was disabled at shutdown) must not stop the item refund below
+            failure = e.toString();
+        }
+        if (failure != null) {
+            log.severe("Could not refund " + coins + " coins to " + player.getName() + " (" + player.getUniqueId()
+                    + ") through " + paidWith.getName() + " after a failed " + sackId + " upgrade (" + failure
+                    + "); pay them back by hand.");
+        }
+    }
+
     // refunds items taken for a failed purchase into the inventory they came from, or else into the paying
     // profile's sack; only items no sack holds can't be returned, and those are logged for an admin
     private void giveBack(Player clicked, SackKey key, List<ItemStack> items) {
         if (items.isEmpty()) {
+            return;
+        }
+        Player now = Bukkit.getPlayer(clicked.getUniqueId());
+        if (now != null && now.isConnected() && now.isDead() && key.equals(keyFor(now))) {
+            // died while the database worked: items added now would be lost on respawn, so wait for it
+            heldRefunds.computeIfAbsent(now.getUniqueId(), id -> new HeldRefund(key, new ArrayList<>())).items().addAll(items);
             return;
         }
         Player player = live(clicked);
@@ -548,6 +596,31 @@ public final class SackService {
             } else {
                 log.severe("Could not refund " + item + " to " + clicked.getName() + " (" + key.scope()
                         + "): they left or switched profile before the sack upgrade failed.");
+            }
+        }
+    }
+
+    /** Gives a refund held back while the player was dead. For PlayerPostRespawnEvent. */
+    public void respawned(Player player) {
+        HeldRefund held = heldRefunds.remove(player.getUniqueId());
+        if (held != null) {
+            giveBack(player, held.key(), held.items());
+        }
+    }
+
+    // a held refund whose player leaves before respawning goes into the sack where it can
+    private void releaseHeld(UUID id, String name) {
+        HeldRefund held = heldRefunds.remove(id);
+        if (held == null) {
+            return;
+        }
+        for (ItemStack item : held.items()) {
+            String itemId = matcher.idOf(item);
+            if (itemId != null && registry.sackOf(itemId) != null) {
+                returnToSack(held.key(), itemId, item.getAmount());
+            } else {
+                log.severe("Could not refund " + item + " to " + name + " (" + held.key().scope()
+                        + "): they left while dead before a failed sack upgrade was refunded.");
             }
         }
     }
@@ -598,6 +671,10 @@ public final class SackService {
             } else {
                 f.finish().accept(null, new IllegalStateException("not run before shutdown"));
             }
+        }
+        for (UUID id : new ArrayList<>(heldRefunds.keySet())) {
+            Player player = Bukkit.getPlayer(id);
+            releaseHeld(id, player == null ? id.toString() : player.getName());
         }
         // items handed back by the finishers above, and writes that failed or were cancelled by the drain
         List<SackStorage.Delta> rest = pending.drainAll();

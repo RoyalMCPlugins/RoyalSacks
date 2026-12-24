@@ -43,6 +43,7 @@ class SackServiceTest {
     private final SackDefinition farming = new SackDefinition("agronomy", "Agronomy", "wheat", List.of("wheat"),
             List.of(new SackDefinition.Tier("Small", 10_000, 0, List.of())));
     private SackStorage storage;
+    private SackRegistry registry;
     private ItemMatcher matcher;
     private SackService service;
     private MockedStatic<Bukkit> bukkit;
@@ -69,7 +70,7 @@ class SackServiceTest {
         }).when(storage).apply(any());
         ScopeResolver scopes = mock(ScopeResolver.class);
         when(scopes.scopeFor(any())).thenReturn(ScopeResolver.GLOBAL);
-        SackRegistry registry = mock(SackRegistry.class);
+        registry = mock(SackRegistry.class);
         when(registry.sackOf("wheat")).thenReturn(farming);
         matcher = mock(ItemMatcher.class);
         service = new SackService(db, storage, mock(MessageManager.class), mock(VaultHook.class), mock(SkyblockSave.class),
@@ -120,7 +121,7 @@ class SackServiceTest {
         doAnswer(call -> {
             List<SackStorage.Delta> deltas = call.getArgument(0);
             if (deltas.stream().anyMatch(d -> d.owner().equals(bad.getUniqueId()))) {
-                throw new SQLException("BIGINT value is out of range");
+                throw new java.sql.SQLDataException("BIGINT value is out of range", "22003");
             }
             applied.add(List.copyOf(deltas));
             return null;
@@ -184,5 +185,52 @@ class SackServiceTest {
 
         verify(player.getInventory(), never()).addItem(any(ItemStack[].class));
         assertEquals(500, service.state(new SackKey(player.getUniqueId(), ScopeResolver.GLOBAL)).amount("wheat"));
+    }
+
+    @Test
+    void anOutageIsNotRetriedPlayerByPlayer() throws Exception {
+        Player one = loaded(0);
+        Player two = loaded(0);
+        List<Integer> sizes = new ArrayList<>();
+        doAnswer(call -> {
+            sizes.add(((List<?>) call.getArgument(0)).size());
+            throw new SQLException("Communications link failure", "08S01");
+        }).when(storage).apply(any());
+        service.give(one, "wheat", 10);
+        service.give(two, "wheat", 10);
+
+        service.flush();
+
+        assertEquals(List.of(2), sizes, "one attempt for the batch, kept for the next flush");
+    }
+
+    @Test
+    void dataErrorsAreToldApartFromConnectionErrors() {
+        assertTrue(SackService.dataError(new RuntimeException(new java.sql.SQLDataException("out of range"))));
+        assertTrue(SackService.dataError(new SQLException("dup", "23000")));
+        org.junit.jupiter.api.Assertions.assertFalse(SackService.dataError(new SQLException("gone", "08S01")));
+        org.junit.jupiter.api.Assertions.assertFalse(SackService.dataError(new IllegalStateException()));
+    }
+
+    @Test
+    void anUpgradeRefundForADeadPlayerWaitsForTheRespawn() throws Exception {
+        SackDefinition paid = new SackDefinition("mining", "Mining", "cobblestone", List.of("cobblestone"),
+                List.of(new SackDefinition.Tier("Small", 100, 0, List.of(new SackDefinition.ItemCost("diamond", 2)))));
+        when(registry.get("mining")).thenReturn(paid);
+        Player player = loaded(0);
+        ItemStack diamonds = mock(ItemStack.class);
+        when(matcher.count(player, "diamond")).thenReturn(2);
+        when(matcher.take(player, "diamond", 2)).thenReturn(List.of(diamonds));
+        when(storage.upgrade(player.getUniqueId(), ScopeResolver.GLOBAL, "mining", 0, 1)).thenAnswer(call -> {
+            when(player.isDead()).thenReturn(true);
+            return false;
+        });
+
+        service.upgrade(player, "mining", () -> { });
+        verify(player.getInventory(), never()).addItem(any(ItemStack[].class));
+
+        when(player.isDead()).thenReturn(false);
+        service.respawned(player);
+        verify(player.getInventory()).addItem(any(ItemStack[].class));
     }
 }
