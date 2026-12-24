@@ -77,6 +77,9 @@ public final class PickupListener implements Listener {
             return;
         }
         event.setCancelled(true);
+        if (player.getUniqueId().equals(entity.getThrower())) {
+            service.saveAfterFlush(player);
+        }
         player.playPickupItemAnimation(entity, stored);
         if (stored >= total) {
             entity.remove();
