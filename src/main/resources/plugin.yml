@@ -22,7 +22,7 @@ softdepend:
 commands:
   sacks:
     description: Open your sacks.
-    usage: /sacks [pickup [on|off]|reload|admin <give|take|view> <player> [item] [amount]]
+    usage: /sacks [pickup [on|off]|insert [sack]|sell [sack]|reload|admin <give|take|view> <player> [item] [amount]]
     aliases: [sack]
     permission: royalsacks.use
 permissions:

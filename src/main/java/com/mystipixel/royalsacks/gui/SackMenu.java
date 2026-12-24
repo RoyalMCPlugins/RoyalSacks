@@ -1,5 +1,6 @@
 package com.mystipixel.royalsacks.gui;
 
+import com.mystipixel.royalsacks.hooks.BazaarHook;
 import com.mystipixel.royalsacks.item.ItemMatcher;
 import com.mystipixel.royalsacks.message.MessageManager;
 import com.mystipixel.royalsacks.sack.SackDefinition;
@@ -30,12 +31,18 @@ public final class SackMenu {
 
     private final SackService service;
     private final MessageManager messages;
+    private final BazaarHook bazaar;
     private YamlConfiguration menus;
 
-    public SackMenu(SackService service, MessageManager messages, YamlConfiguration menus) {
+    public SackMenu(SackService service, MessageManager messages, YamlConfiguration menus, BazaarHook bazaar) {
         this.service = service;
         this.messages = messages;
         this.menus = menus;
+        this.bazaar = bazaar;
+    }
+
+    public BazaarHook bazaar() {
+        return bazaar;
     }
 
     public void reload(YamlConfiguration menus) {
@@ -114,6 +121,10 @@ public final class SackMenu {
         boolean on = service.pickupEnabled(player);
         button(inv, holder, cfg, on ? "pickup-on" : "pickup-off", new SackHolder.TogglePickup(), Map.of());
         button(inv, holder, cfg, "close", new SackHolder.Close(), Map.of());
+        button(inv, holder, cfg, "insert", new SackHolder.Insert(null), Map.of());
+        if (bazaar.available()) {
+            button(inv, holder, cfg, "sell", new SackHolder.Sell(null), Map.of());
+        }
         player.openInventory(inv);
     }
 
@@ -183,6 +194,10 @@ public final class SackMenu {
             button(inv, holder, cfg, "next-page", new SackHolder.Page(page + 1), Map.of());
         }
         button(inv, holder, cfg, "back", new SackHolder.Back(), Map.of());
+        button(inv, holder, cfg, "insert", new SackHolder.Insert(sackId), Map.of("sack", sack.display()));
+        if (bazaar.available()) {
+            button(inv, holder, cfg, "sell", new SackHolder.Sell(sackId), Map.of("sack", sack.display()));
+        }
         player.openInventory(inv);
     }
 

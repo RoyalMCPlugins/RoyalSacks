@@ -7,6 +7,7 @@ import com.mystipixel.royalsacks.command.SacksCommand;
 import com.mystipixel.royalsacks.gui.SackHolder;
 import com.mystipixel.royalsacks.gui.SackMenu;
 import com.mystipixel.royalsacks.gui.SackMenuListener;
+import com.mystipixel.royalsacks.hooks.BazaarHook;
 import com.mystipixel.royalsacks.hooks.SacksExpansion;
 import com.mystipixel.royalsacks.hooks.RoyalItemsBridge;
 import com.mystipixel.royalsacks.hooks.SkyblockEvents;
@@ -81,7 +82,7 @@ public final class RoyalSacksPlugin extends JavaPlugin {
             getLogger().info("No Vault economy found; sack tiers that cost coins can't be bought.");
         }
         this.service = new SackService(db, storage, messages, vault, new SkyblockSave(), getLogger(), () -> scopes);
-        this.menu = new SackMenu(service, messages, BundledYaml.load(this, "menus.yml"));
+        this.menu = new SackMenu(service, messages, BundledYaml.load(this, "menus.yml"), new BazaarHook());
         // eco plugins register their items a few ticks after the server finishes starting, so EcoItems ids
         // don't resolve yet: load quietly now, then retry until they appear
         boolean eco = getServer().getPluginManager().isPluginEnabled("eco");

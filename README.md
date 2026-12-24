@@ -18,6 +18,11 @@ Requires Paper 26.2 or newer (Java 25).
   `/sacks pickup off` (remembered across servers sharing a database).
   Drops that eco pushes straight into the inventory (Telekinesis) go to the sack too.
 - **Taking items out.** In a sack, left-click an item for one stack, right-click to fill the inventory.
+- **Putting items in.** "Put inventory into sacks" in the menu, or `/sacks insert [sack]`, moves every stack a
+  sack holds from the inventory into it.
+- **Selling.** With RoyalBazaar (a version that sells from storage), "Sell sacks now" in the menu, "Sell this
+  sack" in a sack, or `/sacks sell [sack]` sells the contents to the Bazaar's buy orders. The Bazaar runs its
+  usual checks (permission, Ironman, frozen items...); what it can't sell stays in the sack.
 - **Sizes.** Every item in a sack holds up to the sack's size (Small holds 2,240 of each). Bigger sizes are
   bought in the sack's menu with coins (Vault) and items from the inventory. A first size with no cost is
   free for everyone; the shipped Small size is.
@@ -51,6 +56,8 @@ RoyalItems installed, its dressed vanilla drops count as the plain item, and wit
 |---|---|---|
 | `/sacks` | `royalsacks.use` | Open your sacks |
 | `/sacks pickup [on\|off]` | `royalsacks.use` | Toggle auto-pickup |
+| `/sacks insert [sack]` | `royalsacks.use` | Move inventory items into sacks |
+| `/sacks sell [sack]` | `royalsacks.use` | Sell sack contents on RoyalBazaar |
 | `/sacks reload` | `royalsacks.admin` | Reload config, messages, menus and sacks |
 | `/sacks admin give <player> <item> <amount>` | `royalsacks.admin` | Add to a player's current sacks (ignores size) |
 | `/sacks admin take <player> <item> <amount>` | `royalsacks.admin` | Remove from a player's current sacks |
@@ -95,6 +102,9 @@ can call them by reflection:
   RoyalMinions uses it when a player collects from a minion.
 - `long amount(Player, String itemId)`: what the player's current sacks hold, or -1 if not loaded.
 - `String itemId(ItemStack)`: the sack item id a stack counts as, or null.
+- `long room(Player, String itemId)`: how many more fit, or -1 if not known.
+- `CompletableFuture<Boolean> take(Player, String itemId, long amount)`: removes exactly that many from the
+  sack in the database, or nothing; true once removed (main thread). The caller then owns the items.
 
 ## Building
 

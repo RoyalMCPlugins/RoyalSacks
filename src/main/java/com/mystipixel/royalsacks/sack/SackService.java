@@ -3,6 +3,7 @@ package com.mystipixel.royalsacks.sack;
 import net.milkbowl.vault.economy.Economy;
 import com.mystipixel.royalcommon.storage.BusyGuard;
 import com.mystipixel.royalcommon.storage.DbExecutor;
+import com.mystipixel.royalsacks.hooks.BazaarHook;
 import com.mystipixel.royalsacks.hooks.SkyblockSave;
 import com.mystipixel.royalsacks.hooks.VaultHook;
 import com.mystipixel.royalsacks.item.ItemMatcher;
@@ -754,6 +755,181 @@ public final class SackService {
             }
         }, db.mainThread());
         return done;
+    }
+
+    /**
+     * Moves every stack in the player's main inventory that a sack holds (only {@code sackId}'s items when
+     * given) into the sack, as far as there is room. Written to the database at once, and the player saved once
+     * that is done, so a crash between the two can't lose the items.
+     */
+    public void insert(Player player, String sackId, Runnable refresh) {
+        SackKey key = keyFor(player);
+        SackState state = key == null ? null : states.get(key);
+        if (state == null) {
+            messages.send(player, key == null ? "no-profile" : "loading");
+            return;
+        }
+        PlayerInventory inventory = player.getInventory();
+        ItemStack[] contents = inventory.getStorageContents();
+        long moved = 0;
+        for (int slot = 0; slot < contents.length; slot++) {
+            ItemStack stack = contents[slot];
+            if (stack == null || stack.isEmpty()) {
+                continue;
+            }
+            String itemId = matcher.idOf(stack);
+            SackDefinition sack = itemId == null ? null : registry.sackOf(itemId);
+            if (sack == null || (sackId != null && !sack.id().equals(sackId))) {
+                continue;
+            }
+            int stored = deposit(player, itemId, stack.getAmount(), false);
+            if (stored <= 0) {
+                continue;
+            }
+            moved += stored;
+            if (stored >= stack.getAmount()) {
+                contents[slot] = null;
+            } else {
+                stack.setAmount(stack.getAmount() - stored);
+            }
+        }
+        if (moved == 0) {
+            messages.send(player, "nothing-to-insert");
+            return;
+        }
+        inventory.setStorageContents(contents);
+        UUID id = player.getUniqueId();
+        write(pending.drain(key)).whenComplete((ok, error) -> skyblock.save(id));
+        messages.send(player, "inserted", Map.of("amount", String.format("%,d", moved)));
+        refresh.run();
+    }
+
+    /**
+     * Sells what the player's sacks hold (only {@code sackId}'s items when given) on RoyalBazaar. The Bazaar
+     * checks and prices everything and calls back to take the items out of the sack, or to give them back.
+     */
+    public void sell(Player player, String sackId, BazaarHook bazaar, Runnable refresh) {
+        if (!bazaar.available()) {
+            messages.send(player, "bazaar-missing");
+            return;
+        }
+        SackKey key = keyFor(player);
+        SackState state = key == null ? null : states.get(key);
+        if (state == null) {
+            messages.send(player, key == null ? "no-profile" : "loading");
+            return;
+        }
+        // listing id -> sack item id, so the callbacks know which row to change
+        Map<String, String> itemOf = new LinkedHashMap<>();
+        Map<String, Long> amounts = new LinkedHashMap<>();
+        for (SackDefinition sack : registry.all()) {
+            if ((sackId != null && !sack.id().equals(sackId)) || !sack.usableBy(player)) {
+                continue;
+            }
+            for (String itemId : sack.items()) {
+                long stored = state.amount(itemId);
+                ItemStack sample = stored > 0 ? matcher.create(itemId, 1) : null;
+                String listing = sample == null ? null : bazaar.idOf(sample);
+                if (listing != null && itemOf.putIfAbsent(listing, itemId) == null) {
+                    amounts.put(listing, stored);
+                }
+            }
+        }
+        if (amounts.isEmpty()) {
+            messages.send(player, "nothing-to-sell");
+            return;
+        }
+        UUID id = player.getUniqueId();
+        if (!busy.tryEnter(id)) {
+            messages.send(player, "busy");
+            return;
+        }
+        write(pending.drain(key));
+        CompletableFuture<BazaarHook.Sold> sale;
+        try {
+            sale = bazaar.sellAll(player, amounts, (listing, qty) -> takeForSale(key, itemOf.get(listing), qty),
+                    (listing, qty) -> giveBackFromSale(key, itemOf.get(listing), qty));
+        } catch (RuntimeException e) {
+            sale = CompletableFuture.failedFuture(e);
+        }
+        if (sale == null) {
+            busy.exit(id);
+            messages.send(player, "bazaar-missing");
+            return;
+        }
+        sale.whenCompleteAsync((sold, error) -> {
+            busy.exit(id);
+            Player live = Bukkit.getPlayer(id);
+            if (live == null) {
+                return;
+            }
+            if (error != null) {
+                log.log(Level.WARNING, "Selling sacks on the Bazaar failed for " + live.getName(), error);
+                messages.send(live, "failed");
+            } else if (sold.items() > 0) {
+                messages.send(live, "sold", Map.of("amount", String.format("%,d", sold.amount()),
+                        "total", vault.format(sold.total()), "skipped", String.valueOf(sold.skippedIds().size())));
+                if (!sold.skippedIds().isEmpty()) {
+                    messages.send(live, "sold-skipped", Map.of("skipped", String.valueOf(sold.skippedIds().size())));
+                }
+            } else if (sold.message() != null && !sold.message().isBlank()) {
+                live.sendMessage(Text.of(sold.message()));
+            } else if (!sold.skippedIds().isEmpty()) {
+                messages.send(live, "nothing-to-sell");
+            }
+            refresh.run();
+        }, db.mainThread());
+    }
+
+    /** How many more of {@code itemId} fit in the player's current sack, or -1 when not known. */
+    public long room(Player player, String itemId) {
+        SackDefinition sack = registry.sackOf(itemId);
+        SackKey key = sack == null ? null : keyFor(player);
+        SackState state = key == null ? null : states.get(key);
+        return state == null || !sack.usableBy(player) ? -1 : state.room(sack, itemId);
+    }
+
+    /** For other plugins: takes exactly {@code qty} out of the player's current sack, or nothing. */
+    public CompletableFuture<Boolean> takeFor(Player player, String itemId, long qty) {
+        SackDefinition sack = registry.sackOf(itemId);
+        SackKey key = keyFor(player);
+        if (sack == null || key == null || !sack.usableBy(player)) {
+            return CompletableFuture.completedFuture(false);
+        }
+        return takeForSale(key, itemId, qty);
+    }
+
+    // the Bazaar's take: out of the database first, all or nothing, then out of this server's view
+    private CompletableFuture<Boolean> takeForSale(SackKey key, String itemId, long qty) {
+        if (itemId == null || qty <= 0 || closing) {
+            return CompletableFuture.completedFuture(false);
+        }
+        write(pending.drain(key));
+        return db.submit("sell " + qty + " " + itemId + " for " + key,
+                () -> storage.withdraw(key.owner(), key.scope(), itemId, qty)).thenApplyAsync(taken -> {
+                    SackState state = states.get(key);
+                    if (taken && state != null) {
+                        state.add(itemId, -qty);
+                    }
+                    return taken;
+                }, db.mainThread());
+    }
+
+    // the Bazaar's give-back after a failed sale: into the same sack, online or not
+    private void giveBackFromSale(SackKey key, String itemId, long qty) {
+        if (itemId == null || qty <= 0) {
+            return;
+        }
+        if (closing) {
+            try {
+                storage.apply(List.of(new SackStorage.Delta(key.owner(), key.scope(), itemId, qty)));
+            } catch (SQLException e) {
+                log.log(Level.SEVERE, "Could not give " + qty + " " + itemId + " back to " + key
+                        + " after a failed Bazaar sale at shutdown; add them by hand.", e);
+            }
+            return;
+        }
+        returnToSack(key, itemId, qty);
     }
 
     /** Admin: puts items into an online player's current sack, ignoring capacity. */

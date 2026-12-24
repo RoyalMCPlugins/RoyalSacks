@@ -6,6 +6,8 @@ import com.mystipixel.royalsacks.sack.SackState;
 import org.bukkit.entity.Player;
 import org.bukkit.inventory.ItemStack;
 
+import java.util.concurrent.CompletableFuture;
+
 /**
  * RoyalSacks for other plugins. Static methods with JDK and Bukkit types only, so a caller can reach them by
  * reflection without compiling against RoyalSacks. Main thread.
@@ -68,6 +70,31 @@ public final class SacksApi {
         SackKey key = s.keyFor(player);
         SackState state = key == null ? null : s.state(key);
         return state == null ? -1 : state.amount(itemId);
+    }
+
+    /**
+     * How many more of a sack item id fit in the player's current sack, or -1 when not known yet (no sack holds
+     * the item, the sacks haven't been read, or no profile).
+     */
+    public static long room(Player player, String itemId) {
+        SackService s = service;
+        if (s == null) {
+            return -1;
+        }
+        return s.room(player, itemId);
+    }
+
+    /**
+     * Takes exactly {@code amount} of a sack item id out of the player's current sack, or nothing. The future
+     * completes on the main thread, true once the database has removed them; the caller then owns the items
+     * (and must put them back with {@link #deposit} if it can't use them).
+     */
+    public static CompletableFuture<Boolean> take(Player player, String itemId, long amount) {
+        SackService s = service;
+        if (s == null || amount <= 0) {
+            return CompletableFuture.completedFuture(false);
+        }
+        return s.takeFor(player, itemId, amount);
     }
 
     /** The sack item id a stack counts as, or null when no sack holds it. */
