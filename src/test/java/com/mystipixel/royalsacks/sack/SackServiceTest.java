@@ -58,6 +58,8 @@ class SackServiceTest {
     // when set, the upgrade's database task answers with this future instead of running
     private CompletableFuture<Object> upgradeAnswer;
 
+    private MessageManager messages;
+
     @BeforeEach
     @SuppressWarnings("unchecked")
     void setUp() throws Exception {
@@ -86,7 +88,8 @@ class SackServiceTest {
         when(registry.sackOf("wheat")).thenReturn(farming);
         when(registry.all()).thenReturn(List.of(farming));
         matcher = mock(ItemMatcher.class);
-        service = new SackService(db, storage, mock(MessageManager.class), vault, econGuard,
+        messages = mock(MessageManager.class);
+        service = new SackService(db, storage, messages, vault, econGuard,
                 skyblock, Logger.getAnonymousLogger(), () -> scopes);
         service.configure(registry, matcher, new SackService.Settings(true, false, 60_000));
     }
@@ -495,6 +498,8 @@ class SackServiceTest {
         verify(storage).upgrade(id, ScopeResolver.GLOBAL, "mining", 0, 1, Map.of("diamond", 2L));
         assertEquals(3L, service.state(new SackKey(id, ScopeResolver.GLOBAL)).amount("diamond"));
         assertEquals(1, service.state(new SackKey(id, ScopeResolver.GLOBAL)).storedTier("mining"));
+        verify(messages).send(org.mockito.ArgumentMatchers.eq(player), org.mockito.ArgumentMatchers.eq("upgrade-from-sack"),
+                any());
     }
 
     @Test
@@ -586,10 +591,33 @@ class SackServiceTest {
         when(storage.convert(any(), any(), any())).thenReturn(false);
         SackKey key = new SackKey(id, ScopeResolver.GLOBAL);
         service.load(key);
+        // what the database really holds by then: 64 of the 200 went out with the withdrawal
+        when(storage.load(id, ScopeResolver.GLOBAL)).thenReturn(new SackStorage.Snapshot(Map.of("cobblestone", 136L), Map.of()));
 
         assertEquals(50, service.pickup(player, "cobblestone", 64), "no room was freed after all");
-        assertEquals(200L, service.state(key).amount("cobblestone"));
+        assertEquals(136L, service.state(key).amount("cobblestone"), "read again after the refusal");
         assertEquals(0L, service.state(key).amount("ench"));
+    }
+
+    @Test
+    void anUpgradeShortOfItemsCountsTheSackInWhatItSays() throws Exception {
+        service.configure(registry, matcher, new SackService.Settings(true, false, 60_000, true));
+        SackDefinition farming = new SackDefinition("farming", "Farming", "wheat", List.of("wheat"),
+                List.of(new SackDefinition.Tier("Small", 100, 0, List.of()),
+                        new SackDefinition.Tier("Medium", 200, 0, List.of(new SackDefinition.ItemCost("wheat", 50)))),
+                null);
+        when(registry.get("farming")).thenReturn(farming);
+        when(registry.sackOf("wheat")).thenReturn(farming);
+        UUID id = UUID.randomUUID();
+        Player player = player(id);
+        bukkit.when(() -> Bukkit.getPlayer(id)).thenReturn(player);
+        when(storage.load(id, ScopeResolver.GLOBAL)).thenReturn(new SackStorage.Snapshot(Map.of("wheat", 30L), Map.of()));
+        SackKey key = new SackKey(id, ScopeResolver.GLOBAL);
+        service.load(key);
+        when(matcher.count(player, "wheat")).thenReturn(10);
+        when(matcher.displayName("wheat")).thenReturn("Wheat");
+        service.upgrade(player, "farming", () -> { });
+        verify(messages).send(player, "need-items-sack", Map.of("amount", "50", "item", "Wheat", "have", "40"));
     }
 
     @Test
