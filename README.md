@@ -15,8 +15,12 @@ Requires Paper 26.2 or newer (Java 25).
 - **Pickup.** When a player picks up an item that one of their sacks holds and the sack has room, it goes into
   the sack, also when the inventory is full. Whatever doesn't fit stays in the inventory or on the ground as
   normal. Items dropped for another player only (`Item#setOwner`) are left for that player. Players turn this off with
-  `/sacks pickup off` (remembered across servers sharing a database).
+  `/sacks pickup off` (remembered across servers sharing a database), or only for one sack or item: the hopper
+  button in a sack, the drop key (Q) on an item there, or `/sacks pickup <sack|item> [on|off]`.
   Drops that eco pushes straight into the inventory (Telekinesis) go to the sack too.
+  Items other plugins put straight into the inventory without a drop event (some eco rewards) can go in as
+  well with `pickup.catch-given-items: true`; off unless you turn it on. Items the player moves themselves,
+  and anything given while another inventory is open, stay where they are.
 - **Taking items out.** In a sack, left-click an item for one stack, right-click to fill the inventory.
 - **Putting items in.** "Put inventory into sacks" in the menu, or `/sacks insert [sack]`, moves every stack a
   sack holds from the inventory into it.
@@ -24,8 +28,15 @@ Requires Paper 26.2 or newer (Java 25).
   sack" in a sack, or `/sacks sell [sack]` sells the contents to the Bazaar's buy orders. The Bazaar runs its
   usual checks (permission, Ironman, frozen items...); what it can't sell stays in the sack.
 - **Sizes.** Every item in a sack holds up to the sack's size (Small holds 2,240 of each). Bigger sizes are
-  bought in the sack's menu with coins (Vault) and items from the inventory. A first size with no cost is
+  bought in the sack's menu with coins (Vault) and items. With `upgrades.pay-from-sacks: true` (in the shipped
+  config) item costs the inventory lacks come out of the sacks, in the same database transaction as the
+  upgrade; a config.yml without the option keeps paying from the inventory only. A first size with no cost is
   free for everyone; the shipped Small size is.
+- **Compacting.** A sack file can turn full sets of an item into another item a sack holds as items come in,
+  for example 160 cobblestone into one enchanted cobblestone (see the commented `compact:` block in
+  `mining.yml`). Nothing compacts unless a rule is set. Players can turn a rule off for themselves with
+  `/sacks compact <item> off`.
+- **More than 14 sacks.** The overview gets page arrows when there are more sacks than `sack-slots`.
 - **EconGuard.** Optional. With [EconGuard](https://github.com/RoyalMCPlugins/EconGuard) installed, coins paid for
   bigger sacks are reported to it as `sacks/upgrade`, and given back ones as `sacks/upgrade-refund`. Sack sales
   are in its ledger too, as `bazaar/sell`, because RoyalBazaar reports every sale it makes.
@@ -58,19 +69,26 @@ RoyalItems installed, its dressed vanilla drops count as the plain item, and wit
 | Command | Permission | |
 |---|---|---|
 | `/sacks` | `royalsacks.use` | Open your sacks |
-| `/sacks pickup [on\|off]` | `royalsacks.use` | Toggle auto-pickup |
+| `/sacks pickup [sack\|item] [on\|off]` | `royalsacks.use` | Toggle auto-pickup, for everything or one sack or item |
+| `/sacks compact <item> [on\|off]` | `royalsacks.use` | Turn a compact rule on or off for yourself |
 | `/sacks insert [sack]` | `royalsacks.use` | Move inventory items into sacks |
 | `/sacks sell [sack]` | `royalsacks.use` | Sell sack contents on RoyalBazaar |
 | `/sacks reload` | `royalsacks.admin` | Reload config, messages, menus and sacks |
-| `/sacks admin give <player> <item> <amount>` | `royalsacks.admin` | Add to a player's current sacks (ignores size) |
-| `/sacks admin take <player> <item> <amount>` | `royalsacks.admin` | Remove from a player's current sacks |
-| `/sacks admin view <player>` | `royalsacks.admin` | List what a player's current sacks hold |
+| `/sacks admin view <player> [profile]` | `royalsacks.admin` | List what a player's sacks hold and their sizes |
+| `/sacks admin give <player> <item> <amount> [profile]` | `royalsacks.admin` | Add to a player's sacks (ignores size) |
+| `/sacks admin take <player> <item> <amount> [profile]` | `royalsacks.admin` | Remove from a player's sacks |
+| `/sacks admin reset <player> <sack\|all> [profile]` | `royalsacks.admin` | Empty a sack (sizes stay) |
+| `/sacks admin log <player> [page]` | `royalsacks.admin` | Withdrawals, upgrades, sales and admin changes, newest first |
+
+Admin commands work for offline players too. Online, they act on the current profile's sacks; offline with
+per-profile sacks, give the profile id (the command lists the ones the player has). The log keeps
+`log.keep-days` days (30 by default).
 
 ## Files
 
 | File | Holds |
 |---|---|
-| `config.yml` | storage, per-profile placeholder, pickup settings |
+| `config.yml` | storage, per-profile placeholder, pickup, upgrade and log settings |
 | `sacks/*.yml` | one sack per file: display name, icon, items, sizes and their costs |
 | `menus.yml` | menu layout and text |
 | `messages.yml` | chat text |

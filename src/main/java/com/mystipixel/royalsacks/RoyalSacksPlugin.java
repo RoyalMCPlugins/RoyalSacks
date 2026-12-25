@@ -17,6 +17,7 @@ import com.mystipixel.royalsacks.hooks.TelekinesisListener;
 import com.mystipixel.royalsacks.hooks.VaultHook;
 import com.mystipixel.royalsacks.item.ItemMatcher;
 import com.mystipixel.royalsacks.message.MessageManager;
+import com.mystipixel.royalsacks.sack.GivenItemsListener;
 import com.mystipixel.royalsacks.sack.PickupListener;
 import com.mystipixel.royalsacks.sack.SackDefinition;
 import com.mystipixel.royalsacks.sack.SackRegistry;
@@ -105,6 +106,12 @@ public final class RoyalSacksPlugin extends JavaPlugin {
         }
 
         getServer().getPluginManager().registerEvents(new PickupListener(service), this);
+        // off unless the server's config.yml turns it on
+        if (setting("pickup.catch-given-items", false)) {
+            GivenItemsListener given = new GivenItemsListener(this, service);
+            service.onHanding(given::touch);
+            getServer().getPluginManager().registerEvents(given, this);
+        }
         if (eco) {
             // eco's telekinetic drops go straight into the inventory, past the pickup listener
             getServer().getPluginManager().registerEvents(new TelekinesisListener(service), this);
@@ -126,6 +133,7 @@ public final class RoyalSacksPlugin extends JavaPlugin {
             this.expansion = placeholders;
         }
         SacksApi.bind(service);
+        service.pruneLog(getConfig().getInt("log.keep-days", 30));
 
         // a reload with players online
         for (Player player : getServer().getOnlinePlayers()) {
@@ -134,6 +142,11 @@ public final class RoyalSacksPlugin extends JavaPlugin {
         getLogger().info("RoyalSacks enabled with " + service.registry().all().size() + " sacks holding "
                 + service.registry().items().size() + " items.");
         upgradeNotes();
+    }
+
+    // a value from the server's own config.yml, or fallback when it doesn't say (the jar's defaults don't count)
+    private boolean setting(String path, boolean fallback) {
+        return getConfig().isSet(path) ? getConfig().getBoolean(path) : fallback;
     }
 
     private void upgradeNotes() {
@@ -224,7 +237,9 @@ public final class RoyalSacksPlugin extends JavaPlugin {
         SackService.Settings settings = new SackService.Settings(
                 pickup == null || pickup.getBoolean("enabled-by-default", true),
                 pickup == null || pickup.getBoolean("action-bar", true),
-                Math.max(1, pickup == null ? 60 : pickup.getLong("full-warning-seconds", 60)) * 1000L);
+                Math.max(1, pickup == null ? 60 : pickup.getLong("full-warning-seconds", 60)) * 1000L,
+                // new options keep the old behaviour on servers whose config.yml predates them
+                setting("upgrades.pay-from-sacks", false));
         if (flushTask != null) {
             flushTask.cancel();
             service.flush();

@@ -143,4 +143,60 @@ class SackRegistryTest {
         assertEquals(List.of(new SackDefinition.ItemCost("diamond", 128), new SackDefinition.ItemCost("iron_ingot", 2)),
                 sack.tiers().get(0).items());
     }
+
+    private static SackRegistry registryOf(List<String> warnings, String... yamls) throws Exception {
+        List<SackDefinition> sacks = new ArrayList<>();
+        for (int n = 0; n < yamls.length; n++) {
+            sacks.add(parse("s" + n, yamls[n], warnings));
+        }
+        return SackRegistry.of(sacks, warnings::add);
+    }
+
+    @Test
+    void readsCompactRulesAndDropsBadOnes() throws Exception {
+        List<String> warnings = new ArrayList<>();
+        SackRegistry registry = registryOf(warnings, """
+                items: [cobblestone, "ecoitems:enchanted_cobblestone", stone, dirt]
+                tiers: { small: { capacity: 100 } }
+                compact:
+                  cobblestone: { into: "ecoitems:enchanted_cobblestone", amount: 160 }
+                  stone: { into: diamond, amount: 9 }
+                  dirt: { into: dirt, amount: 9 }
+                  gravel: { into: stone, amount: 9 }
+                """);
+        assertEquals(new SackDefinition.Compact("ecoitems:enchanted_cobblestone", 160), registry.compactOf("cobblestone"));
+        assertNull(registry.compactOf("stone"), "diamond is in no sack");
+        assertNull(registry.compactOf("dirt"), "into itself");
+        assertNull(registry.compactOf("gravel"), "not in the sack");
+        assertEquals(3, warnings.size());
+    }
+
+    @Test
+    void aCompactLoopIsCut() throws Exception {
+        List<String> warnings = new ArrayList<>();
+        SackRegistry registry = registryOf(warnings, """
+                items: [a, b]
+                tiers: { small: { capacity: 100 } }
+                compact:
+                  a: { into: b, amount: 2 }
+                  b: { into: a, amount: 2 }
+                """);
+        assertTrue(registry.compactOf("a") == null || registry.compactOf("b") == null);
+        assertTrue(warnings.stream().anyMatch(w -> w.contains("leads back")));
+    }
+
+    @Test
+    void aRuleLeadingIntoALoopIsKept() throws Exception {
+        List<String> warnings = new ArrayList<>();
+        SackRegistry registry = registryOf(warnings, """
+                items: [a, b, c]
+                tiers: { small: { capacity: 100 } }
+                compact:
+                  a: { into: b, amount: 2 }
+                  b: { into: c, amount: 2 }
+                  c: { into: b, amount: 2 }
+                """);
+        assertEquals(new SackDefinition.Compact("b", 2), registry.compactOf("a"));
+        assertTrue(registry.compactOf("b") == null || registry.compactOf("c") == null);
+    }
 }
