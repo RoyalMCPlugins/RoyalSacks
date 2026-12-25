@@ -12,10 +12,9 @@ import java.util.function.Consumer;
 /**
  * Decides which scope a player's sacks belong to.
  *
- * <p>While RoyalSkyblock runs, the scope is the player's active profile id, asked from RoyalSkyblock itself
- * ({@code RoyalSkyblockApi.activeProfileId}); PlaceholderAPI isn't needed and a blank setting is ignored. Only a
- * placeholder of another profile plugin, with PlaceholderAPI installed, is used instead. Without RoyalSkyblock
- * the placeholder decides as before: the active-profile id when its expansion is registered, otherwise one
+ * <p>While RoyalSkyblock runs, the scope is always the player's active profile id, asked from RoyalSkyblock itself
+ * ({@code RoyalSkyblockApi.activeProfileId}); PlaceholderAPI isn't needed and the setting is ignored, whatever it
+ * holds. Only without RoyalSkyblock the placeholder decides: the active-profile id when its expansion is registered, otherwise one
  * {@link #GLOBAL} set of sacks per player.
  *
  * <p>In per-profile mode a player with no active profile (still loading, or RoyalSkyblock gone meanwhile) gets
@@ -110,24 +109,19 @@ public final class ScopeResolver {
         return fromSkyblock() || (placeholder.equalsIgnoreCase(SKYBLOCK_PLACEHOLDER) && perProfile());
     }
 
-    // RoyalSkyblock answers, unless the owner chose another profile plugin's placeholder (that needs PlaceholderAPI)
+    // RoyalSkyblock answers whenever it runs; the setting only counts on a server without it
     boolean fromSkyblock() {
-        if (otherProfilePlugin()) {
-            return false;
-        }
         if (!seenSkyblock && skyblock.running()) {
             seenSkyblock = true;
             if (!warned && !placeholder.equalsIgnoreCase(SKYBLOCK_PLACEHOLDER)) {
                 warned = true;
                 warn.accept("sacks.scope-placeholder is " + (placeholder.isEmpty() ? "blank" : "'" + placeholder + "'")
-                        + ", but RoyalSkyblock is running: each profile has its own sacks.");
+                        + ", but RoyalSkyblock is running: each profile has its own sacks, and the setting is not used."
+                        + (placeholder.isEmpty() ? "" : " Sacks saved under that placeholder before stay where they"
+                        + " are; see them with /sacks admin view <player> <scope>."));
             }
         }
         return seenSkyblock;
-    }
-
-    private boolean otherProfilePlugin() {
-        return placeholderApi && expansion != null && !placeholder.equalsIgnoreCase(SKYBLOCK_PLACEHOLDER);
     }
 
     // RoyalSkyblock is enabled but hasn't registered %royalskyblock_...% yet: still per profile

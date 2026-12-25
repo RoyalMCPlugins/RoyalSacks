@@ -96,11 +96,18 @@ class ScopeResolverTest {
     }
 
     @Test
-    void anotherProfilePluginsPlaceholderIsStillUsedWithPlaceholderApi() {
-        FakeSkyblock skyblock = new FakeSkyblock();
-        ScopeResolver withPapi = new ScopeResolver("%myprofiles_current%", null, null, true, skyblock);
-        org.junit.jupiter.api.Assertions.assertFalse(withPapi.fromSkyblock());
-        ScopeResolver withoutPapi = new ScopeResolver("%myprofiles_current%", null, null, false, skyblock);
-        org.junit.jupiter.api.Assertions.assertTrue(withoutPapi.fromSkyblock(), "it can't work, so RoyalSkyblock decides");
+    void whileRoyalSkyblockRunsAnyOtherPlaceholderIsIgnored() {
+        java.util.UUID id = java.util.UUID.randomUUID();
+        java.util.UUID profile = java.util.UUID.randomUUID();
+        for (boolean papi : new boolean[] {true, false}) {
+            FakeSkyblock skyblock = new FakeSkyblock();
+            skyblock.active.put(id, profile);
+            java.util.List<String> warnings = new java.util.ArrayList<>();
+            ScopeResolver resolver = new ScopeResolver("%player_name%", null, warnings::add, papi, skyblock);
+            org.junit.jupiter.api.Assertions.assertTrue(resolver.fromSkyblock());
+            assertEquals(profile.toString(), resolver.scopeFor(player(id)));
+            assertEquals(1, warnings.size());
+            org.junit.jupiter.api.Assertions.assertTrue(warnings.get(0).contains("not used"));
+        }
     }
 }
