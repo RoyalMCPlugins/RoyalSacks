@@ -288,6 +288,54 @@ public final class SackService {
         saveDue.add(player.getUniqueId());
     }
 
+    /** The scope an online player's sacks are in now, or null. */
+    public String scopeOf(Player player) {
+        SackKey key = keyFor(player);
+        return key == null ? null : key.scope();
+    }
+
+    /**
+     * Every scope a player's sacks may be in: the ones holding sacks already, plus "global" when sacks are not
+     * per profile, plus every RoyalSkyblock profile of theirs when scopes are profile ids. Completes on the
+     * main thread.
+     */
+    public CompletableFuture<java.util.SortedSet<String>> knownScopes(UUID owner) {
+        ScopeResolver resolver = scopes.get();
+        boolean global = !perProfile();
+        CompletableFuture<List<String>> profiles = resolver != null && resolver.byProfileId() ? skyblockProfiles(owner)
+                : CompletableFuture.completedFuture(List.of());
+        return scopesOf(owner).thenCombine(profiles, (stored, ids) -> {
+            java.util.SortedSet<String> all = new java.util.TreeSet<>(stored);
+            all.addAll(ids);
+            if (global) {
+                all.add(ScopeResolver.GLOBAL);
+            }
+            return all;
+        }).thenApplyAsync(all -> all, db.mainThread());
+    }
+
+    // RoyalSkyblockApi.profilesOf, by reflection so RoyalSkyblock stays optional
+    @SuppressWarnings("unchecked")
+    private static CompletableFuture<List<String>> skyblockProfiles(UUID owner) {
+        try {
+            Object result = Class.forName("com.mystipixel.royalskyblock.api.RoyalSkyblockApi")
+                    .getMethod("profilesOf", UUID.class).invoke(null, owner);
+            return ((CompletableFuture<List<?>>) result).thenApply(list -> {
+                List<String> ids = new ArrayList<>();
+                for (Object info : list) {
+                    try {
+                        ids.add(String.valueOf(info.getClass().getMethod("id").invoke(info)));
+                    } catch (ReflectiveOperationException e) {
+                        // an unknown shape: leave it out
+                    }
+                }
+                return ids;
+            });
+        } catch (ReflectiveOperationException | LinkageError | ClassCastException e) {
+            return CompletableFuture.completedFuture(List.of());
+        }
+    }
+
     /** Called with a player's id just before this plugin puts items into their inventory. */
     public void onHanding(Consumer<UUID> listener) {
         this.handing = listener == null ? id -> { } : listener;
