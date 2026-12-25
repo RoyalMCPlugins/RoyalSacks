@@ -100,6 +100,7 @@ public final class GivenItemsListener implements Listener {
         if (list == null || !player.isOnline() || touchedRecently(player.getUniqueId())) {
             return;
         }
+        boolean movedAny = false;
         for (Gain gain : list) {
             ItemStack current = player.getInventory().getItem(gain.slot());
             if (current == null || !current.isSimilar(gain.item())) {
@@ -120,6 +121,11 @@ public final class GivenItemsListener implements Listener {
                 current.setAmount(current.getAmount() - stored);
                 player.getInventory().setItem(gain.slot(), current);
             }
+            movedAny = true;
+        }
+        if (movedAny) {
+            // as with pickups: the inventory is saved once the sack has it, so a crash can't bring both back
+            service.saveAfterFlush(player);
         }
     }
 
@@ -216,6 +222,24 @@ public final class GivenItemsListener implements Listener {
 
     @EventHandler(priority = EventPriority.MONITOR)
     public void onInteract(PlayerInteractEvent event) {
+        touch(event.getPlayer());
+    }
+
+    // pick block moves a stack from the inventory into the hotbar
+    @EventHandler(priority = EventPriority.MONITOR)
+    public void onPickItem(io.papermc.paper.event.player.PlayerPickItemEvent event) {
+        touch(event.getPlayer());
+    }
+
+    // the recipe book puts what was in the crafting grid back into the inventory
+    @EventHandler(priority = EventPriority.MONITOR)
+    public void onRecipeBook(org.bukkit.event.player.PlayerRecipeBookClickEvent event) {
+        touch(event.getPlayer());
+    }
+
+    // plugins that keep an inventory per game mode swap it here
+    @EventHandler(priority = EventPriority.MONITOR)
+    public void onGameMode(org.bukkit.event.player.PlayerGameModeChangeEvent event) {
         touch(event.getPlayer());
     }
 

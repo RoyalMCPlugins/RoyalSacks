@@ -167,6 +167,30 @@ class SackStorageTest {
     }
 
     @Test
+    void aConversionOnlyGoesThroughWhenTheRowsStillHoldIt() throws Exception {
+        storage.apply(List.of(new SackStorage.Delta(owner, "s", "cobblestone", 100)));
+        List<SackStorage.Conversion> steps = List.of(new SackStorage.Conversion("cobblestone", 160, "ench", 1));
+        assertFalse(storage.convert(owner, "s", steps), "a withdrawal took some first");
+        assertEquals(java.util.Map.of("cobblestone", 100L), storage.load(owner, "s").contents());
+        storage.apply(List.of(new SackStorage.Delta(owner, "s", "cobblestone", 330)));
+        assertTrue(storage.convert(owner, "s", List.of(new SackStorage.Conversion("cobblestone", 320, "ench", 2),
+                new SackStorage.Conversion("ench", 2, "block", 1))));
+        assertEquals(java.util.Map.of("cobblestone", 110L, "block", 1L), storage.load(owner, "s").contents());
+        assertFalse(storage.convert(owner, "s", List.of(new SackStorage.Conversion("cobblestone", 100, "ench", 1),
+                new SackStorage.Conversion("ench", 5, "block", 1))), "a later step short undoes the earlier ones");
+        assertEquals(java.util.Map.of("cobblestone", 110L, "block", 1L), storage.load(owner, "s").contents());
+    }
+
+    @Test
+    void clearAllEmptiesItemsNoSackListsAnyMore() throws Exception {
+        storage.apply(List.of(new SackStorage.Delta(owner, "s", "wheat", 7),
+                new SackStorage.Delta(owner, "s", "old_item", 2), new SackStorage.Delta(owner, "t", "wheat", 1)));
+        assertEquals(java.util.Map.of("wheat", 7L, "old_item", 2L), storage.clearAll(owner, "s"));
+        assertTrue(storage.load(owner, "s").contents().isEmpty());
+        assertEquals(1L, storage.load(owner, "t").contents().get("wheat"));
+    }
+
+    @Test
     void clearEmptiesOnlyTheGivenItems() throws Exception {
         storage.apply(List.of(new SackStorage.Delta(owner, "s", "wheat", 7),
                 new SackStorage.Delta(owner, "s", "carrot", 2), new SackStorage.Delta(owner, "t", "wheat", 1)));

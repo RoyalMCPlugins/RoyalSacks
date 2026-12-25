@@ -75,7 +75,13 @@ public final class SackMenuListener implements Listener {
         switch (action) {
             case SackHolder.Open open -> menu.openSack(player, open.sackId(), 0);
             case SackHolder.Take take when click == ClickType.DROP -> {
-                service.setItemPickup(player, take.itemId(), !service.itemPickup(player, take.itemId()));
+                boolean on = !service.itemPickup(player, take.itemId());
+                service.setItemPickup(player, take.itemId(), on);
+                // said in chat too: a menus.yml from before this has no pickup line to show it
+                if (plugin instanceof com.mystipixel.royalsacks.RoyalSacksPlugin sacks) {
+                    sacks.messages().send(player, on ? "pickup-item-on" : "pickup-item-off",
+                            java.util.Map.of("item", service.matcher().displayName(take.itemId())));
+                }
                 menu.refresh(player);
             }
             case SackHolder.Take take -> {

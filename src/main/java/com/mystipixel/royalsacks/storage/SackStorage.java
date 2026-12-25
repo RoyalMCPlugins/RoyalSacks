@@ -416,6 +416,65 @@ public final class SackStorage {
         }
     }
 
+    /** One compacting step: {@code fromQty} of {@code from} become {@code intoQty} of {@code into}. */
+    public record Conversion(String from, long fromQty, String into, long intoQty) {
+    }
+
+    /**
+     * Applies compacting steps in order, in one transaction, each only if the row still holds what it uses up.
+     * Returns false, changing nothing, when one doesn't.
+     */
+    public boolean convert(UUID owner, String scope, List<Conversion> steps) throws SQLException {
+        String upsert = dialect == Dialect.MYSQL
+                ? "INSERT INTO sack_contents (owner, scope, item_id, qty) VALUES (?, ?, ?, ?) "
+                + "ON DUPLICATE KEY UPDATE qty = qty + VALUES(qty)"
+                : "INSERT INTO sack_contents (owner, scope, item_id, qty) VALUES (?, ?, ?, ?) "
+                + "ON CONFLICT(owner, scope, item_id) DO UPDATE SET qty = qty + excluded.qty";
+        try {
+            return db.inTransaction(tx -> {
+                for (Conversion step : steps) {
+                    try (PreparedStatement st = tx.connection().prepareStatement("UPDATE sack_contents SET qty = qty - ? "
+                            + "WHERE owner = ? AND scope = ? AND item_id = ? AND qty >= ?")) {
+                        st.setLong(1, step.fromQty());
+                        st.setString(2, owner.toString());
+                        st.setString(3, scope);
+                        st.setString(4, step.from());
+                        st.setLong(5, step.fromQty());
+                        if (st.executeUpdate() != 1) {
+                            throw new NotEnough();
+                        }
+                    }
+                    try (PreparedStatement st = tx.connection().prepareStatement(upsert)) {
+                        st.setString(1, owner.toString());
+                        st.setString(2, scope);
+                        st.setString(3, step.into());
+                        st.setLong(4, step.intoQty());
+                        st.executeUpdate();
+                    }
+                }
+                return true;
+            });
+        } catch (NotEnough e) {
+            return false;
+        }
+    }
+
+    /** Deletes every item from one owner's sacks in one scope (sizes stay). Returns what was there, by item. */
+    public Map<String, Long> clearAll(UUID owner, String scope) throws SQLException {
+        List<String> items = new java.util.ArrayList<>();
+        try (Connection c = dataSource.getConnection(); PreparedStatement st = c.prepareStatement(
+                "SELECT item_id FROM sack_contents WHERE owner = ? AND scope = ?")) {
+            st.setString(1, owner.toString());
+            st.setString(2, scope);
+            try (ResultSet rs = st.executeQuery()) {
+                while (rs.next()) {
+                    items.add(rs.getString(1));
+                }
+            }
+        }
+        return clear(owner, scope, items);
+    }
+
     /** Deletes the given items from one owner's sacks in one scope. Returns what was there, by item. */
     public Map<String, Long> clear(UUID owner, String scope, java.util.Collection<String> items) throws SQLException {
         return db.inTransaction(tx -> {

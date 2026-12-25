@@ -187,8 +187,9 @@ public final class SacksCommand implements TabExecutor {
                     messages.sendPlain(sender, "admin-usage", Map.of());
                     return;
                 }
-                List<String> items = resetItems(args[3]);
-                if (items == null) {
+                boolean all = args[3].equalsIgnoreCase("all");
+                List<String> items = all ? null : resetItems(args[3]);
+                if (!all && items == null) {
                     messages.sendPlain(sender, "admin-usage", Map.of());
                     return;
                 }
@@ -202,18 +203,11 @@ public final class SacksCommand implements TabExecutor {
         }
     }
 
-    // "all": every item stored or listed; a sack id: its items; null when it is neither
+    // a sack id: its items; null when it isn't one
     private List<String> resetItems(String arg) {
         SackService service = plugin.service();
-        if (arg.equalsIgnoreCase("all")) {
-            return List.copyOf(allItems());
-        }
         SackDefinition sack = service.registry().get(arg.toLowerCase(Locale.ROOT));
         return sack == null ? null : sack.items();
-    }
-
-    private java.util.Set<String> allItems() {
-        return new java.util.LinkedHashSet<>(plugin.service().registry().items());
     }
 
     // the player's sacks to act on: the given scope, their current one when online, the only one there is,

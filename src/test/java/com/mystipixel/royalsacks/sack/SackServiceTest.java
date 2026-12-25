@@ -545,6 +545,7 @@ class SackServiceTest {
         Player player = player(id);
         bukkit.when(() -> Bukkit.getPlayer(id)).thenReturn(player);
         when(storage.load(id, ScopeResolver.GLOBAL)).thenReturn(new SackStorage.Snapshot(Map.of("cobblestone", 150L), Map.of()));
+        when(storage.convert(any(), any(), any())).thenReturn(true);
         SackKey key = new SackKey(id, ScopeResolver.GLOBAL);
         service.load(key);
 
@@ -558,12 +559,37 @@ class SackServiceTest {
                 .mapToLong(SackStorage.Delta::qty).sum();
         long ench = applied.stream().flatMap(List::stream).filter(d -> d.itemId().equals("ench"))
                 .mapToLong(SackStorage.Delta::qty).sum();
-        assertEquals(64 - 160, cobble, "both sides of the trade reach the database together");
-        assertEquals(1, ench);
+        assertEquals(64, cobble, "pickups go in as usual");
+        assertEquals(0, ench);
+        verify(storage).convert(id, ScopeResolver.GLOBAL,
+                List.of(new SackStorage.Conversion("cobblestone", 160, "ench", 1)));
 
         service.setCompact(player, "cobblestone", false);
         assertEquals(64, service.pickup(player, "cobblestone", 64));
         assertEquals(118L, service.state(key).amount("cobblestone"), "turned off: no compacting");
+    }
+
+    @Test
+    void aCompactionTheDatabaseRefusesIsUndone() throws Exception {
+        // e.g. a withdrawal still on its way took some of the cobblestone the state still counts
+        SackDefinition mining = new SackDefinition("mining", "Mining", "cobblestone", List.of("cobblestone", "ench"),
+                List.of(new SackDefinition.Tier("Small", 200, 0, List.of())), null,
+                Map.of("cobblestone", new SackDefinition.Compact("ench", 160)));
+        when(registry.sackOf("cobblestone")).thenReturn(mining);
+        when(registry.sackOf("ench")).thenReturn(mining);
+        when(registry.compactOf("cobblestone")).thenReturn(new SackDefinition.Compact("ench", 160));
+        when(matcher.known("ench")).thenReturn(true);
+        UUID id = UUID.randomUUID();
+        Player player = player(id);
+        bukkit.when(() -> Bukkit.getPlayer(id)).thenReturn(player);
+        when(storage.load(id, ScopeResolver.GLOBAL)).thenReturn(new SackStorage.Snapshot(Map.of("cobblestone", 150L), Map.of()));
+        when(storage.convert(any(), any(), any())).thenReturn(false);
+        SackKey key = new SackKey(id, ScopeResolver.GLOBAL);
+        service.load(key);
+
+        assertEquals(50, service.pickup(player, "cobblestone", 64), "no room was freed after all");
+        assertEquals(200L, service.state(key).amount("cobblestone"));
+        assertEquals(0L, service.state(key).amount("ench"));
     }
 
     @Test

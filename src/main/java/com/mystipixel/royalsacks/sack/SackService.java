@@ -380,7 +380,11 @@ public final class SackService {
             loadSoon(key);
             return 0;
         }
-        // compacting can free room, so a stack bigger than the room left may still go in whole
+        // compacting can free room, so a stack bigger than the room left may still go in whole; a sack already
+        // full of the item compacts first
+        if (state.room(sack, itemId) <= 0) {
+            compact(player, key, state, itemId);
+        }
         int accepted = 0;
         for (int round = 0; round < 4 && accepted < amount; round++) {
             long room = state.room(sack, itemId);
@@ -418,10 +422,12 @@ public final class SackService {
     }
 
     // turns full sets of an item into what its rule makes (and those on along a chain), as far as there is room
-    // for the result; both changes go into the same pending write, so they reach the database together.
-    // Returns how many of itemId were used up.
+    // for the result. The state changes at once; the database does it in its own transaction, which only goes
+    // through if the rows still hold what it uses up (a withdrawal still on its way, or another server, may have
+    // taken some), and the state change is undone when it doesn't. Returns how many of itemId were used up.
     int compact(Player player, SackKey key, SackState state, String itemId) {
         long used = 0;
+        List<SackStorage.Conversion> steps = new ArrayList<>();
         String from = itemId;
         for (int step = 0; step < 4 && from != null; step++) {
             SackDefinition.Compact rule = registry.compactOf(from);
@@ -437,14 +443,32 @@ public final class SackService {
                 break;
             }
             state.add(from, -sets * rule.amount());
-            pending.add(key, from, -sets * rule.amount());
             state.add(rule.into(), sets);
-            pending.add(key, rule.into(), sets);
+            steps.add(new SackStorage.Conversion(from, sets * rule.amount(), rule.into(), sets));
             if (step == 0) {
                 used = sets * rule.amount();
             }
             from = rule.into();
         }
+        if (steps.isEmpty()) {
+            return 0;
+        }
+        // what came in first, so the rows hold it when the conversion runs (same database thread, in order)
+        write(pending.drain(key));
+        List<SackStorage.Conversion> done = List.copyOf(steps);
+        db.submit("compact " + itemId + " for " + key, () -> storage.convert(key.owner(), key.scope(), done))
+                .whenCompleteAsync((ok, error) -> {
+                    if (error == null && ok) {
+                        return;
+                    }
+                    SackState now = states.get(key);
+                    if (now != null) {
+                        for (SackStorage.Conversion c : done) {
+                            now.add(c.into(), -c.intoQty());
+                            now.add(c.from(), c.fromQty());
+                        }
+                    }
+                }, db.mainThread());
         return (int) Math.min(Integer.MAX_VALUE, used);
     }
 
@@ -881,6 +905,8 @@ public final class SackService {
      */
     public void switched(Player player) {
         UUID id = player.getUniqueId();
+        // a profile switch can swap the whole inventory; that's not something given to the player
+        handing.accept(id);
         SackKey now = keyFor(player);
         List<SackKey> old = new ArrayList<>();
         for (SackKey key : states.keySet()) {
@@ -1221,7 +1247,8 @@ public final class SackService {
     }
 
     /**
-     * Admin: empties the given items out of a key's sacks (sizes stay), online or not. Reports how many items
+     * Admin: empties the given items (null: every item stored, listed or not) out of a key's sacks (sizes
+     * stay), online or not. Reports how many items
      * were removed, or -1 when it failed or the owner was busy, through {@code done} on the main thread.
      */
     public void reset(SackKey key, List<String> items, String actor, Consumer<Long> done) {
@@ -1230,8 +1257,10 @@ public final class SackService {
             return;
         }
         write(pending.drain(key));
-        List<String> which = List.copyOf(items);
-        db.submit("admin reset " + which.size() + " items of " + key, () -> storage.clear(key.owner(), key.scope(), which))
+        List<String> which = items == null ? null : List.copyOf(items);
+        db.submit("admin reset " + (which == null ? "all" : which.size()) + " items of " + key,
+                        () -> which == null ? storage.clearAll(key.owner(), key.scope())
+                                : storage.clear(key.owner(), key.scope(), which))
                 .whenCompleteAsync((removed, error) -> {
                     busy.exit(key.owner());
                     if (error != null) {

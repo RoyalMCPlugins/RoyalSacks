@@ -184,4 +184,19 @@ class SackRegistryTest {
         assertTrue(registry.compactOf("a") == null || registry.compactOf("b") == null);
         assertTrue(warnings.stream().anyMatch(w -> w.contains("leads back")));
     }
+
+    @Test
+    void aRuleLeadingIntoALoopIsKept() throws Exception {
+        List<String> warnings = new ArrayList<>();
+        SackRegistry registry = registryOf(warnings, """
+                items: [a, b, c]
+                tiers: { small: { capacity: 100 } }
+                compact:
+                  a: { into: b, amount: 2 }
+                  b: { into: c, amount: 2 }
+                  c: { into: b, amount: 2 }
+                """);
+        assertEquals(new SackDefinition.Compact("b", 2), registry.compactOf("a"));
+        assertTrue(registry.compactOf("b") == null || registry.compactOf("c") == null);
+    }
 }

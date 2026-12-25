@@ -89,8 +89,12 @@ public final class SackRegistry {
             String at = start;
             while (at != null && compact.containsKey(at)) {
                 if (seen.contains(at)) {
-                    warn.accept("Compacting " + start + " leads back to " + at + "; the rule for " + start + " is ignored.");
-                    compact.remove(start);
+                    // only a rule that is part of the loop is dropped; one leading into it is fine once it's cut
+                    if (at.equals(start)) {
+                        warn.accept("Compacting " + start + " leads back to " + start + "; the rule for " + start
+                                + " is ignored.");
+                        compact.remove(start);
+                    }
                     break;
                 }
                 seen.add(at);
