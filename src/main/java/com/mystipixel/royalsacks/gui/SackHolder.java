@@ -13,7 +13,7 @@ import java.util.Map;
  */
 public final class SackHolder implements InventoryHolder {
 
-    public sealed interface Action permits Open, Take, Upgrade, Back, Page, TogglePickup, Close, Insert, Sell {
+    public sealed interface Action permits Open, Take, Upgrade, Back, Page, TogglePickup, Close, Insert, Sell, ToggleSackPickup {
     }
 
     public record Open(String sackId) implements Action {
@@ -43,6 +43,10 @@ public final class SackHolder implements InventoryHolder {
 
     /** Sell on the Bazaar: every sack, or only {@code sackId}'s items. */
     public record Sell(String sackId) implements Action {
+    }
+
+    /** Auto-pickup on or off for one sack. */
+    public record ToggleSackPickup(String sackId) implements Action {
     }
 
     private final SackKey key;

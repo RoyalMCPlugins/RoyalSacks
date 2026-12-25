@@ -19,11 +19,19 @@ import org.bukkit.inventory.PlayerInventory;
 
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.Callable;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.time.Duration;
 import java.sql.SQLDataException;
 import java.sql.SQLException;
@@ -48,7 +56,12 @@ public final class SackService {
     private static final long LOAD_RETRY_MILLIS = 5000;
     private static final long SALE_TIMEOUT_SECONDS = 60;
 
-    public record Settings(boolean pickupByDefault, boolean notifyActionBar, long fullWarnMillis) {
+    /** payFromSacks: upgrade item costs may come out of the player's sacks as well as their inventory. */
+    public record Settings(boolean pickupByDefault, boolean notifyActionBar, long fullWarnMillis, boolean payFromSacks) {
+
+        public Settings(boolean pickupByDefault, boolean notifyActionBar, long fullWarnMillis) {
+            this(pickupByDefault, notifyActionBar, fullWarnMillis, false);
+        }
     }
 
     private final DbExecutor db;
@@ -66,6 +79,10 @@ public final class SackService {
     private final Map<SackKey, SackState> states = new HashMap<>();
     private final Map<SackKey, CompletableFuture<SackState>> loading = new HashMap<>();
     private final Map<UUID, Boolean> pickup = new HashMap<>();
+    // told before this plugin puts items into an inventory, so they aren't taken for items given by others
+    private Consumer<UUID> handing = id -> { };
+    // per player: the sacks ("sack:<id>") and items ("item:<id>") auto-pickup is off for
+    private final Map<UUID, Set<String>> pickupOff = new HashMap<>();
     private final PendingDeltas pending = new PendingDeltas();
     private final Map<UUID, Long> picked = new HashMap<>();
     private final Map<String, Long> fullWarned = new HashMap<>();
@@ -87,14 +104,26 @@ public final class SackService {
     private record Move(SackKey from, SackKey to, boolean tiers) {
     }
 
+    // players whose sack took items they had dropped themselves: saved once the next flush has written the sack,
+    // so a crash can't hand the dropped items back through an older inventory save as well
+    private final Set<UUID> saveDue = new HashSet<>();
+
     // moves the database refused, tried again with each flush
     private final List<Move> retryMoves = new ArrayList<>();
 
     private record Unconfirmed(List<SackStorage.Delta> deltas, CompletableFuture<Void> result) {
     }
 
-    private record Finisher(CompletableFuture<Boolean> result, BiConsumer<Boolean, Throwable> finish) {
+    // landed reads the database to tell whether the write went through (null when it can't); what names it in logs
+    private record Finisher(CompletableFuture<Boolean> result, BiConsumer<Boolean, Throwable> finish,
+                            Callable<Boolean> landed, String what) {
     }
+
+    // how long shutdown() waits, beyond the database thread's own timeout, for a write that was still running
+    static final Duration STUCK_WAIT = Duration.ofSeconds(5);
+    Duration stuckWait = STUCK_WAIT;
+    // how long shutdown() reads the database to tell whether such a write was saved
+    static final Duration LANDED_CHECK = Duration.ofSeconds(2);
 
     public SackService(DbExecutor db, SackStorage storage, MessageManager messages, VaultHook vault,
                        EconGuardHook econGuard, SkyblockSave skyblock,
@@ -151,6 +180,13 @@ public final class SackService {
                         pickup.putIfAbsent(id, on);
                     }
                 }, db.mainThread());
+        db.submit("pickup choices " + id, () -> storage.pickupOff(id))
+                .thenAcceptAsync(off -> {
+                    if (Bukkit.getPlayer(id) != null) {
+                        // a switch turned off while this was read is kept
+                        pickupOff.computeIfAbsent(id, k -> new HashSet<>()).addAll(off);
+                    }
+                }, db.mainThread());
         SackKey key = keyFor(player);
         if (key != null) {
             load(key);
@@ -172,6 +208,7 @@ public final class SackService {
             states.remove(key);
         }
         pickup.remove(id);
+        pickupOff.remove(id);
         picked.remove(id);
     }
 
@@ -246,8 +283,106 @@ public final class SackService {
      * Puts up to {@code amount} of an item the player picked up into their sack. Returns how many went in;
      * the rest stays as it was. Never blocks: sacks not read yet take nothing this time.
      */
+    /** Asks for the player to be saved after the next flush. For items the player dropped that a sack took. */
+    public void saveAfterFlush(Player player) {
+        saveDue.add(player.getUniqueId());
+    }
+
+    /** The scope an online player's sacks are in now, or null. */
+    public String scopeOf(Player player) {
+        SackKey key = keyFor(player);
+        return key == null ? null : key.scope();
+    }
+
+    /**
+     * Every scope a player's sacks may be in: the ones holding sacks already, plus "global" when sacks are not
+     * per profile, plus every RoyalSkyblock profile of theirs when scopes are profile ids. Completes on the
+     * main thread.
+     */
+    public CompletableFuture<java.util.SortedSet<String>> knownScopes(UUID owner) {
+        ScopeResolver resolver = scopes.get();
+        boolean global = !perProfile();
+        CompletableFuture<List<String>> profiles = resolver != null && resolver.byProfileId() ? skyblockProfiles(owner)
+                : CompletableFuture.completedFuture(List.of());
+        return scopesOf(owner).thenCombine(profiles, (stored, ids) -> {
+            java.util.SortedSet<String> all = new java.util.TreeSet<>(stored);
+            all.addAll(ids);
+            if (global) {
+                all.add(ScopeResolver.GLOBAL);
+            }
+            return all;
+        }).thenApplyAsync(all -> all, db.mainThread());
+    }
+
+    // RoyalSkyblockApi.profilesOf, by reflection so RoyalSkyblock stays optional
+    @SuppressWarnings("unchecked")
+    private static CompletableFuture<List<String>> skyblockProfiles(UUID owner) {
+        try {
+            Object result = Class.forName("com.mystipixel.royalskyblock.api.RoyalSkyblockApi")
+                    .getMethod("profilesOf", UUID.class).invoke(null, owner);
+            return ((CompletableFuture<List<?>>) result).thenApply(list -> {
+                List<String> ids = new ArrayList<>();
+                for (Object info : list) {
+                    try {
+                        ids.add(String.valueOf(info.getClass().getMethod("id").invoke(info)));
+                    } catch (ReflectiveOperationException e) {
+                        // an unknown shape: leave it out
+                    }
+                }
+                return ids;
+            });
+        } catch (ReflectiveOperationException | LinkageError | ClassCastException e) {
+            return CompletableFuture.completedFuture(List.of());
+        }
+    }
+
+    /** Called with a player's id just before this plugin puts items into their inventory. */
+    public void onHanding(Consumer<UUID> listener) {
+        this.handing = listener == null ? id -> { } : listener;
+    }
+
+    /** Whether auto-pickup is on for one sack: the player's main switch and that sack's. */
+    public boolean sackPickup(Player player, String sackId) {
+        Set<String> off = pickupOff.get(player.getUniqueId());
+        return off == null || !off.contains("sack:" + sackId);
+    }
+
+    /** Whether auto-pickup is on for one item, apart from its sack's switch. */
+    public boolean itemPickup(Player player, String itemId) {
+        Set<String> off = pickupOff.get(player.getUniqueId());
+        return off == null || !off.contains("item:" + itemId);
+    }
+
+    public void setSackPickup(Player player, String sackId, boolean on) {
+        setPickupChoice(player, "sack:" + sackId, on);
+    }
+
+    public void setItemPickup(Player player, String itemId, boolean on) {
+        setPickupChoice(player, "item:" + itemId, on);
+    }
+
+    private void setPickupChoice(Player player, String entry, boolean on) {
+        UUID id = player.getUniqueId();
+        Set<String> off = pickupOff.computeIfAbsent(id, k -> new HashSet<>());
+        if (on) {
+            off.remove(entry);
+        } else {
+            off.add(entry);
+        }
+        db.submit("pickup choice " + entry + " for " + id, () -> {
+            storage.setPickupOff(id, entry, !on);
+            return null;
+        });
+    }
+
+    // the main switch, the sack's and the item's
+    private boolean picksUp(Player player, SackDefinition sack, String itemId) {
+        return pickupEnabled(player) && sackPickup(player, sack.id()) && itemPickup(player, itemId);
+    }
+
     public int pickup(Player player, String itemId, int amount) {
-        if (!pickupEnabled(player)) {
+        SackDefinition sack = registry.sackOf(itemId);
+        if (sack == null || !picksUp(player, sack, itemId)) {
             return 0;
         }
         return deposit(player, itemId, amount, true);
@@ -258,11 +393,8 @@ public final class SackService {
      * the player, as a pickup does, when that sack is full. Never blocks.
      */
     public boolean canTake(Player player, String itemId) {
-        if (!pickupEnabled(player)) {
-            return false;
-        }
         SackDefinition sack = registry.sackOf(itemId);
-        if (sack == null || !sack.usableBy(player)) {
+        if (sack == null || !sack.usableBy(player) || !picksUp(player, sack, itemId)) {
             return false;
         }
         SackKey key = keyFor(player);
@@ -296,20 +428,103 @@ public final class SackService {
             loadSoon(key);
             return 0;
         }
-        long room = state.room(sack, itemId);
-        if (room <= 0) {
+        // compacting can free room, so a stack bigger than the room left may still go in whole; a sack already
+        // full of the item compacts first
+        if (state.room(sack, itemId) <= 0) {
+            compact(player, key, state, itemId);
+        }
+        int accepted = 0;
+        for (int round = 0; round < 4 && accepted < amount; round++) {
+            long room = state.room(sack, itemId);
+            if (room <= 0) {
+                break;
+            }
+            int now = (int) Math.min(room, amount - accepted);
+            state.add(itemId, now);
+            pending.add(key, itemId, now);
+            accepted += now;
+            if (compact(player, key, state, itemId) == 0) {
+                break;
+            }
+        }
+        if (accepted == 0) {
             if (notify) {
                 warnFull(player, sack, state);
             }
             return 0;
         }
-        int accepted = (int) Math.min(room, amount);
-        state.add(itemId, accepted);
-        pending.add(key, itemId, accepted);
         if (notify) {
             picked.merge(player.getUniqueId(), (long) accepted, Long::sum);
         }
         return accepted;
+    }
+
+    /** Whether the player lets the sack compact this item (on unless they turned it off). */
+    public boolean compactOn(Player player, String itemId) {
+        Set<String> off = pickupOff.get(player.getUniqueId());
+        return off == null || !off.contains("compact:" + itemId);
+    }
+
+    public void setCompact(Player player, String itemId, boolean on) {
+        setPickupChoice(player, "compact:" + itemId, on);
+    }
+
+    // turns full sets of an item into what its rule makes (and those on along a chain), as far as there is room
+    // for the result. The state changes at once; the database does it in its own transaction, which only goes
+    // through if the rows still hold what it uses up (a withdrawal still on its way, or another server, may have
+    // taken some), and the state change is undone when it doesn't. Returns how many of itemId were used up.
+    int compact(Player player, SackKey key, SackState state, String itemId) {
+        long used = 0;
+        List<SackStorage.Conversion> steps = new ArrayList<>();
+        String from = itemId;
+        for (int step = 0; step < 4 && from != null; step++) {
+            SackDefinition.Compact rule = registry.compactOf(from);
+            if (rule == null || !compactOn(player, from) || !matcher.known(rule.into())) {
+                break;
+            }
+            SackDefinition target = registry.sackOf(rule.into());
+            if (target == null || !target.usableBy(player)) {
+                break;
+            }
+            long sets = Math.min(state.amount(from) / rule.amount(), state.room(target, rule.into()));
+            if (sets <= 0) {
+                break;
+            }
+            state.add(from, -sets * rule.amount());
+            state.add(rule.into(), sets);
+            steps.add(new SackStorage.Conversion(from, sets * rule.amount(), rule.into(), sets));
+            if (step == 0) {
+                used = sets * rule.amount();
+            }
+            from = rule.into();
+        }
+        if (steps.isEmpty()) {
+            return 0;
+        }
+        // what came in first, so the rows hold it when the conversion runs (same database thread, in order)
+        write(pending.drain(key));
+        List<SackStorage.Conversion> done = List.copyOf(steps);
+        db.submit("compact " + itemId + " for " + key, () -> storage.convert(key.owner(), key.scope(), done))
+                .whenCompleteAsync((ok, error) -> {
+                    if (error == null && ok) {
+                        return;
+                    }
+                    SackState now = states.get(key);
+                    if (now == null) {
+                        return;
+                    }
+                    for (SackStorage.Conversion c : done) {
+                        now.add(c.into(), -c.intoQty());
+                        now.add(c.from(), c.fromQty());
+                    }
+                    // a take that landed while the items were set aside couldn't come off in full (an amount
+                    // never goes below zero), so the sack is read again to show what it really holds
+                    Player online = Bukkit.getPlayer(key.owner());
+                    if (online != null && key.equals(keyFor(online)) && !closing) {
+                        load(key);
+                    }
+                }, db.mainThread());
+        return (int) Math.min(Integer.MAX_VALUE, used);
     }
 
     private void warnFull(Player player, SackDefinition sack, SackState state) {
@@ -329,7 +544,26 @@ public final class SackService {
 
     /** Writes everything pending and shows players what their sacks picked up since the last flush. */
     public void flush() {
-        write(pending.drainAll());
+        List<UUID> due = new ArrayList<>(saveDue);
+        saveDue.clear();
+        // the dropped items may sit in a write another action started (a withdrawal drains the player's
+        // changes first), so the save waits for every write still in flight as well
+        List<CompletableFuture<?>> writes = new ArrayList<>();
+        if (!due.isEmpty()) {
+            unconfirmed.values().forEach(u -> writes.add(u.result()));
+        }
+        writes.add(write(pending.drainAll()));
+        CompletableFuture.allOf(writes.toArray(CompletableFuture[]::new)).whenCompleteAsync((ok, error) -> {
+            if (error != null) {
+                saveDue.addAll(due);
+                return;
+            }
+            for (UUID id : due) {
+                if (Bukkit.getPlayer(id) != null) {
+                    skyblock.save(id);
+                }
+            }
+        }, db.mainThread());
         if (!retryMoves.isEmpty()) {
             List<Move> again = new ArrayList<>(retryMoves);
             retryMoves.clear();
@@ -446,8 +680,9 @@ public final class SackService {
             return;
         }
         write(pending.drain(key));
-        track(db.submit("withdraw " + want + " " + itemId + " for " + key,
-                () -> storage.withdraw(key.owner(), key.scope(), itemId, want)), (taken, error) -> {
+        String withdrawal = "withdraw " + want + " " + itemId + " for " + key;
+        track(db.submit(withdrawal, () -> storage.withdraw(key.owner(), key.scope(), itemId, want)), null,
+                withdrawal + " (" + player.getName() + ")", (taken, error) -> {
             busy.exit(id);
             if (error != null) {
                 messages.send(player, "failed");
@@ -463,14 +698,16 @@ public final class SackService {
                 current.add(itemId, -want);
             }
             hand(player, key, itemId, want);
+            log(key, player.getName(), "withdraw", itemId, want);
             refresh.run();
         });
     }
 
     // runs finish on the main thread when the database answers, or from shutdown() if the plugin is disabled first
-    private void track(CompletableFuture<Boolean> result, BiConsumer<Boolean, Throwable> finish) {
+    private void track(CompletableFuture<Boolean> result, Callable<Boolean> landed, String what,
+                       BiConsumer<Boolean, Throwable> finish) {
         long seq = ++finishSeq;
-        finishing.put(seq, new Finisher(result, finish));
+        finishing.put(seq, new Finisher(result, finish, landed, what));
         result.whenCompleteAsync((value, error) -> {
             Finisher f = finishing.remove(seq);
             if (f != null) {
@@ -496,6 +733,7 @@ public final class SackService {
                 break;
             }
             left -= stack.getAmount();
+            handing.accept(player.getUniqueId());
             for (ItemStack rest : player.getInventory().addItem(stack).values()) {
                 overflow += rest.getAmount();
             }
@@ -556,10 +794,13 @@ public final class SackService {
             messages.send(player, "need-coins", Map.of("cost", vault.format(next.coins())));
             return;
         }
+        boolean fromSacks = settings.payFromSacks();
         for (SackDefinition.ItemCost cost : next.items()) {
-            if (matcher.count(player, cost.itemId()) < cost.amount()) {
-                messages.send(player, "need-items", Map.of("amount", String.valueOf(cost.amount()),
-                        "item", matcher.displayName(cost.itemId())));
+            long have = matcher.count(player, cost.itemId()) + (fromSacks ? Math.max(0, state.amount(cost.itemId())) : 0);
+            if (have < cost.amount()) {
+                messages.send(player, fromSacks ? "need-items-sack" : "need-items", Map.of(
+                        "amount", String.valueOf(cost.amount()), "item", matcher.displayName(cost.itemId()),
+                        "have", String.format("%,d", have)));
                 return;
             }
         }
@@ -568,9 +809,19 @@ public final class SackService {
             messages.send(player, "busy");
             return;
         }
+        // the inventory pays first; the rest comes out of the sacks in the upgrade's own transaction
         List<ItemStack> taken = new ArrayList<>();
+        Map<String, Long> fromSack = new LinkedHashMap<>();
         for (SackDefinition.ItemCost cost : next.items()) {
-            taken.addAll(matcher.take(player, cost.itemId(), cost.amount()));
+            int inInventory = Math.min(cost.amount(), matcher.count(player, cost.itemId()));
+            taken.addAll(matcher.take(player, cost.itemId(), inInventory));
+            if (cost.amount() > inInventory) {
+                fromSack.put(cost.itemId(), (long) (cost.amount() - inInventory));
+            }
+        }
+        if (!fromSack.isEmpty()) {
+            // the database must hold what the state shows before it is taken from
+            write(pending.drain(key));
         }
         // the economy the coins came from, so a refund goes back there
         Economy paidWith = next.coins() > 0 ? vault.take(player, next.coins()) : null;
@@ -584,16 +835,38 @@ public final class SackService {
             econGuard.upgradePaid(player, sackId, next.coins());
         }
         int target = current + 1;
-        track(db.submit("upgrade " + sackId + " to " + target + " for " + key,
-                () -> storage.upgrade(key.owner(), key.scope(), sackId, stored, target)), (ok, error) -> {
+        String upgrade = "upgrade " + sackId + " to " + target + " for " + key;
+        String owed = (paidWith != null ? next.coins() + " coins" : "no coins") + (taken.isEmpty() ? "" : " and " + taken)
+                + (fromSack.isEmpty() ? "" : ", from the sack " + fromSack);
+        Map<String, Long> sackCost = Map.copyOf(fromSack);
+        track(db.submit(upgrade, () -> storage.upgrade(key.owner(), key.scope(), sackId, stored, target, sackCost)),
+                () -> {
+                    Integer found = storage.load(key.owner(), key.scope()).tiers().get(sackId);
+                    int tier = found == null ? 0 : found;
+                    // anything but the old or the new size (a move meanwhile) can't be told apart
+                    return tier == target ? Boolean.TRUE : tier == stored ? Boolean.FALSE : null;
+                },
+                upgrade + " (" + player.getName() + ", paid " + owed + ")", (ok, error) -> {
             busy.exit(id);
             if (error == null && ok) {
                 SackState now = states.get(key);
                 if (now != null) {
                     now.setTier(sackId, target);
+                    sackCost.forEach((itemId, qty) -> now.add(itemId, -qty));
                 }
+                if (!taken.isEmpty()) {
+                    // the items left the inventory for good now: saved, so a crash doesn't restore them
+                    skyblock.save(id);
+                }
+                log(key, player.getName(), "upgrade", sackId, target);
+                sackCost.forEach((itemId, qty) -> log(key, player.getName(), "upgrade-paid", itemId, qty));
                 messages.send(player, "upgraded", Map.of("sack", sack.display(),
                         "tier", next.display(), "capacity", String.format("%,d", next.capacity())));
+                if (!sackCost.isEmpty()) {
+                    List<String> parts = new ArrayList<>();
+                    sackCost.forEach((itemId, qty) -> parts.add(qty + "x " + matcher.displayName(itemId)));
+                    messages.send(player, "upgrade-from-sack", Map.of("items", String.join(", ", parts)));
+                }
                 refresh.run();
                 return;
             }
@@ -637,6 +910,7 @@ public final class SackService {
         }
         Player player = live(clicked);
         if (player != null && key.equals(keyFor(player))) {
+            handing.accept(player.getUniqueId());
             for (ItemStack rest : player.getInventory().addItem(items.toArray(new ItemStack[0])).values()) {
                 player.getWorld().dropItemNaturally(player.getLocation(), rest);
             }
@@ -696,6 +970,8 @@ public final class SackService {
      */
     public void switched(Player player) {
         UUID id = player.getUniqueId();
+        // a profile switch can swap the whole inventory; that's not something given to the player
+        handing.accept(id);
         SackKey now = keyFor(player);
         List<SackKey> old = new ArrayList<>();
         for (SackKey key : states.keySet()) {
@@ -907,10 +1183,12 @@ public final class SackService {
 
     /** For other plugins: takes exactly {@code qty} out of {@code key}'s sack, or nothing; answers on the main thread. */
     public CompletableFuture<Boolean> takeFor(SackKey key, String itemId, long qty) {
-        if (registry.sackOf(itemId) == null) {
-            return CompletableFuture.completedFuture(false);
-        }
-        return takeForSale(key, itemId, qty).thenApplyAsync(ok -> ok, db.mainThread());
+        return takeDirect(key, itemId, qty).thenApplyAsync(ok -> ok, db.mainThread());
+    }
+
+    /** As {@link #takeFor}, but answers on the database thread, so also while the server stops. */
+    public CompletableFuture<Boolean> takeDirect(SackKey key, String itemId, long qty) {
+        return registry.sackOf(itemId) == null ? CompletableFuture.completedFuture(false) : takeForSale(key, itemId, qty);
     }
 
     /** For other plugins: puts back what {@link #takeFor} took, into the same key, ignoring capacity, online or not. */
@@ -933,6 +1211,9 @@ public final class SackService {
             if (ok && state != null) {
                 state.add(itemId, -qty);
             }
+            if (ok) {
+                log(key, "Bazaar", "sold", itemId, qty);
+            }
         }, db.mainThread());
         return taken;
     }
@@ -952,6 +1233,117 @@ public final class SackService {
             return;
         }
         returnToSack(key, itemId, qty);
+    }
+
+    /** Writes one change-log line; best effort, a failure is only logged. */
+    public void log(SackKey key, String actor, String action, String itemId, long qty) {
+        if (closing) {
+            // the database thread is gone; the stop's own lines say what happened
+            return;
+        }
+        db.submit("log " + action + " for " + key, () -> {
+            storage.log(key.owner(), key.scope(), actor, action, itemId, qty);
+            return null;
+        });
+    }
+
+    /** Deletes change-log lines older than {@code days} days, on the database thread. */
+    public void pruneLog(int days) {
+        long before = System.currentTimeMillis() - Duration.ofDays(Math.max(1, days)).toMillis();
+        db.submit("prune sack log", () -> {
+            int gone = storage.pruneLog(before);
+            if (gone > 0) {
+                log.info("Deleted " + gone + " sack log lines older than " + days + " days.");
+            }
+            return null;
+        });
+    }
+
+    /** The newest change-log lines of an owner. Completes on the main thread. */
+    public CompletableFuture<List<SackStorage.LogLine>> logOf(UUID owner, int offset, int limit) {
+        return db.submit("read log of " + owner, () -> storage.logOf(owner, offset, limit))
+                .thenApplyAsync(lines -> lines, db.mainThread());
+    }
+
+    /** The scopes an owner has sacks in, from the database. Completes on the main thread. */
+    public CompletableFuture<List<String>> scopesOf(UUID owner) {
+        return db.submit("scopes of " + owner, () -> storage.scopesOf(owner)).thenApplyAsync(s -> s, db.mainThread());
+    }
+
+    /**
+     * Admin: what a key's sacks hold, from this server's state when it is loaded here, else from the database.
+     * Works for offline players. Completes on the main thread.
+     */
+    public CompletableFuture<SackStorage.Snapshot> view(SackKey key) {
+        SackState loaded = states.get(key);
+        if (loaded != null) {
+            return CompletableFuture.completedFuture(new SackStorage.Snapshot(loaded.contents(), loaded.tiers()));
+        }
+        write(pending.drain(key));
+        return db.submit("admin view " + key, () -> storage.load(key.owner(), key.scope()))
+                .thenApplyAsync(snapshot -> snapshot, db.mainThread());
+    }
+
+    /** Admin: puts items into any key's sacks, online or not, ignoring capacity. */
+    public boolean give(SackKey key, String itemId, long qty, String actor) {
+        if (registry.sackOf(itemId) == null) {
+            return false;
+        }
+        returnToSack(key, itemId, qty);
+        log(key, actor, "admin-give", itemId, qty);
+        return true;
+    }
+
+    /** Admin: takes items out of any key's sacks, online or not. Reports through {@code done} on the main thread. */
+    public void take(SackKey key, String itemId, long qty, String actor, Consumer<Boolean> done) {
+        write(pending.drain(key));
+        db.submit("admin take " + qty + " " + itemId + " from " + key, () -> storage.withdraw(key.owner(), key.scope(), itemId, qty))
+                .whenCompleteAsync((ok, error) -> {
+                    boolean taken = error == null && ok;
+                    SackState state = states.get(key);
+                    if (taken && state != null) {
+                        state.add(itemId, -qty);
+                    }
+                    if (taken) {
+                        log(key, actor, "admin-take", itemId, qty);
+                    }
+                    done.accept(taken);
+                }, db.mainThread());
+    }
+
+    /**
+     * Admin: empties the given items (null: every item stored, listed or not) out of a key's sacks (sizes
+     * stay), online or not. Reports how many items
+     * were removed, or -1 when it failed or the owner was busy, through {@code done} on the main thread.
+     */
+    public void reset(SackKey key, List<String> items, String actor, Consumer<Long> done) {
+        if (!busy.tryEnter(key.owner())) {
+            done.accept(-1L);
+            return;
+        }
+        write(pending.drain(key));
+        List<String> which = items == null ? null : List.copyOf(items);
+        db.submit("admin reset " + (which == null ? "all" : which.size()) + " items of " + key,
+                        () -> which == null ? storage.clearAll(key.owner(), key.scope())
+                                : storage.clear(key.owner(), key.scope(), which))
+                .whenCompleteAsync((removed, error) -> {
+                    busy.exit(key.owner());
+                    if (error != null) {
+                        done.accept(-1L);
+                        return;
+                    }
+                    SackState state = states.get(key);
+                    long total = 0;
+                    for (Map.Entry<String, Long> e : removed.entrySet()) {
+                        // pickups since the drain stay: only what the database held is taken off
+                        if (state != null) {
+                            state.add(e.getKey(), -e.getValue());
+                        }
+                        total += e.getValue();
+                        log(key, actor, "admin-reset", e.getKey(), e.getValue());
+                    }
+                    done.accept(total);
+                }, db.mainThread());
     }
 
     /** Admin: puts items into an online player's current sack, ignoring capacity. */
@@ -998,13 +1390,9 @@ public final class SackService {
         retryMoves.clear();
         List<Finisher> left = new ArrayList<>(finishing.values());
         finishing.clear();
+        long deadline = System.nanoTime() + stuckWait.toNanos();
         for (Finisher f : left) {
-            CompletableFuture<Boolean> result = f.result();
-            if (result.isDone() && !result.isCompletedExceptionally()) {
-                f.finish().accept(result.join(), null);
-            } else {
-                f.finish().accept(null, new IllegalStateException("not run before shutdown"));
-            }
+            finishAtShutdown(f, deadline);
         }
         for (UUID id : new ArrayList<>(heldRefunds.keySet())) {
             Player player = Bukkit.getPlayer(id);
@@ -1025,6 +1413,65 @@ public final class SackService {
                 log.log(Level.SEVERE, "Could not write sack changes at shutdown; these are lost: " + rest, e);
             }
         }
+    }
+
+    // a write that never ran is undone (refund, nothing handed out); one that was running when the database thread
+    // was stopped may still have been saved, so it is only undone once the database shows it wasn't, and when that
+    // can't be told it is logged for staff instead of refunded
+    private void finishAtShutdown(Finisher f, long deadline) {
+        CompletableFuture<Boolean> result = f.result();
+        if (!result.isDone()) {
+            try {
+                result.get(Math.max(0, deadline - System.nanoTime()), TimeUnit.NANOSECONDS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            } catch (ExecutionException | CancellationException | TimeoutException e) {
+                // looked at below
+            }
+        }
+        if (result.isDone() && !result.isCompletedExceptionally()) {
+            f.finish().accept(result.join(), null);
+            return;
+        }
+        if (result.isCancelled()) {
+            f.finish().accept(null, new IllegalStateException("not run before shutdown"));
+            return;
+        }
+        // the write may still finish while the database is read: only a result known before the read counts
+        boolean doneBeforeCheck = result.isDone();
+        Boolean landed = null;
+        if (f.landed() != null) {
+            // bounded: with SQLite the stuck write may hold the only connection
+            CompletableFuture<Boolean> check = CompletableFuture.supplyAsync(() -> {
+                try {
+                    return f.landed().call();
+                } catch (Exception e) {
+                    throw new CompletionException(e);
+                }
+            });
+            try {
+                landed = check.get(LANDED_CHECK.toMillis(), TimeUnit.MILLISECONDS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            } catch (ExecutionException | TimeoutException e) {
+                log.log(Level.WARNING, "Could not check whether " + f.what() + " was saved", e);
+            }
+        }
+        if (Boolean.TRUE.equals(landed)) {
+            f.finish().accept(true, null);
+            return;
+        }
+        if (!doneBeforeCheck && result.isDone() && !result.isCompletedExceptionally()) {
+            f.finish().accept(result.join(), null);
+            return;
+        }
+        if (doneBeforeCheck && Boolean.FALSE.equals(landed)) {
+            f.finish().accept(null, new IllegalStateException("failed before shutdown"));
+            return;
+        }
+        log.severe("The server stopped while the database was still busy with: " + f.what() + ". It can't be told"
+                + " whether it was saved, so nothing was refunded or handed out. Check this sack after the restart"
+                + " and settle it by hand.");
     }
 
     static int space(PlayerInventory inventory, ItemStack sample) {

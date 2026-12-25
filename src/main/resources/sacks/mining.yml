@@ -48,6 +48,12 @@ items:
   - ecoitems:enchanted_netherrack
   - ecoitems:enchanted_end_stone
   - ecoitems:enchanted_glowstone_dust
+# Optional: turn full sets of an item in the sack into another item that a sack holds, as items come in.
+# Players can turn a rule off for themselves with /sacks compact <item> off.
+# compact:
+#   cobblestone:
+#     into: ecoitems:enchanted_cobblestone
+#     amount: 160
 tiers:
   small:
     display: "Small"

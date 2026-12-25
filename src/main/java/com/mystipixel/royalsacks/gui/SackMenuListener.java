@@ -52,7 +52,9 @@ public final class SackMenuListener implements Listener {
         ClickType click = event.getClick();
         // buttons answer plain and shift clicks only: a double click also sends a DOUBLE_CLICK, and number
         // keys or Q over a button aren't meant as a press
-        if (action == null || !(click == ClickType.LEFT || click == ClickType.RIGHT
+        // the drop key over an item turns auto-pickup for that item on or off
+        boolean toggleItem = click == ClickType.DROP && action instanceof SackHolder.Take;
+        if (action == null || !(toggleItem || click == ClickType.LEFT || click == ClickType.RIGHT
                 || click == ClickType.SHIFT_LEFT || click == ClickType.SHIFT_RIGHT)) {
             return;
         }
@@ -72,16 +74,36 @@ public final class SackMenuListener implements Listener {
         }
         switch (action) {
             case SackHolder.Open open -> menu.openSack(player, open.sackId(), 0);
+            case SackHolder.Take take when click == ClickType.DROP -> {
+                boolean on = !service.itemPickup(player, take.itemId());
+                service.setItemPickup(player, take.itemId(), on);
+                // said in chat too: a menus.yml from before this has no pickup line to show it
+                if (plugin instanceof com.mystipixel.royalsacks.RoyalSacksPlugin sacks) {
+                    sacks.messages().send(player, on ? "pickup-item-on" : "pickup-item-off",
+                            java.util.Map.of("item", service.matcher().displayName(take.itemId())));
+                }
+                menu.refresh(player);
+            }
             case SackHolder.Take take -> {
                 SackService.Withdraw mode = click.isRightClick() || click.isShiftClick()
                         ? SackService.Withdraw.FILL : SackService.Withdraw.STACK;
                 service.withdraw(player, take.itemId(), mode, () -> menu.refresh(player));
             }
             case SackHolder.Upgrade upgrade -> service.upgrade(player, upgrade.sackId(), () -> menu.refresh(player));
-            case SackHolder.Page page -> menu.openSack(player, holder.sackId(), page.page());
+            case SackHolder.Page page -> {
+                if (holder.sackId() == null) {
+                    menu.openMain(player, page.page());
+                } else {
+                    menu.openSack(player, holder.sackId(), page.page());
+                }
+            }
             case SackHolder.Back back -> menu.openMain(player);
             case SackHolder.TogglePickup toggle -> {
                 service.setPickup(player, !service.pickupEnabled(player));
+                menu.refresh(player);
+            }
+            case SackHolder.ToggleSackPickup toggle -> {
+                service.setSackPickup(player, toggle.sackId(), !service.sackPickup(player, toggle.sackId()));
                 menu.refresh(player);
             }
             case SackHolder.Close close -> player.closeInventory();

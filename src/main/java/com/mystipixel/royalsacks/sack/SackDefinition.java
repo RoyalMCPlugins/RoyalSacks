@@ -3,6 +3,7 @@ package com.mystipixel.royalsacks.sack;
 import org.bukkit.permissions.Permissible;
 
 import java.util.List;
+import java.util.Map;
 
 /**
  * One sack from {@code sacks/<id>.yml}: the items it holds and the capacity tiers a player buys in order.
@@ -10,7 +11,11 @@ import java.util.List;
  * closed to players without it (granted by quests, collections, ranks...): nothing goes in or comes out.
  */
 public record SackDefinition(String id, String display, String icon, List<String> items, List<Tier> tiers,
-                             String permission) {
+                             String permission, Map<String, Compact> compact) {
+
+    /** Every {@code amount} of an item in the sack become one {@code into}. */
+    public record Compact(String into, int amount) {
+    }
 
     public record ItemCost(String itemId, int amount) {
     }
@@ -30,10 +35,16 @@ public record SackDefinition(String id, String display, String icon, List<String
         items = List.copyOf(items);
         tiers = List.copyOf(tiers);
         permission = permission == null || permission.isBlank() ? null : permission.trim();
+        compact = compact == null ? Map.of() : Map.copyOf(compact);
     }
 
     public SackDefinition(String id, String display, String icon, List<String> items, List<Tier> tiers) {
-        this(id, display, icon, items, tiers, null);
+        this(id, display, icon, items, tiers, null, Map.of());
+    }
+
+    public SackDefinition(String id, String display, String icon, List<String> items, List<Tier> tiers,
+                          String permission) {
+        this(id, display, icon, items, tiers, permission, Map.of());
     }
 
     /** Whether {@code who} may use this sack. */

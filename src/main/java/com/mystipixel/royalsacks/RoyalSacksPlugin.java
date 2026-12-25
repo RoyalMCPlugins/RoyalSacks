@@ -1,5 +1,10 @@
 package com.mystipixel.royalsacks;
 
+import com.mystipixel.royalcommon.storage.DatabaseSettings;
+import com.mystipixel.royalcommon.hooks.RoyalItemsCheck;
+import com.mystipixel.royalcommon.config.MissingKeys;
+import com.mystipixel.royalcommon.config.ConfigFile;
+import com.mystipixel.royalcommon.config.BadYamlException;
 import com.mystipixel.royalcommon.storage.DbExecutor;
 import com.mystipixel.royalcommon.storage.MainThread;
 import com.mystipixel.royalsacks.api.SacksApi;
@@ -10,13 +15,13 @@ import com.mystipixel.royalsacks.gui.SackMenuListener;
 import com.mystipixel.royalsacks.hooks.BazaarHook;
 import com.mystipixel.royalsacks.hooks.EconGuardHook;
 import com.mystipixel.royalsacks.hooks.SacksExpansion;
-import com.mystipixel.royalsacks.hooks.RoyalItemsBridge;
 import com.mystipixel.royalsacks.hooks.SkyblockEvents;
 import com.mystipixel.royalsacks.hooks.SkyblockSave;
 import com.mystipixel.royalsacks.hooks.TelekinesisListener;
 import com.mystipixel.royalsacks.hooks.VaultHook;
 import com.mystipixel.royalsacks.item.ItemMatcher;
 import com.mystipixel.royalsacks.message.MessageManager;
+import com.mystipixel.royalsacks.sack.GivenItemsListener;
 import com.mystipixel.royalsacks.sack.PickupListener;
 import com.mystipixel.royalsacks.sack.SackDefinition;
 import com.mystipixel.royalsacks.sack.SackRegistry;
@@ -61,13 +66,14 @@ public final class RoyalSacksPlugin extends JavaPlugin {
     private SackMenu menu;
     private BukkitTask flushTask;
     private Set<String> itemIds = Set.of();
-    private final RoyalItemsBridge royalItems = new RoyalItemsBridge();
+    private final RoyalItemsCheck royalItems = new RoyalItemsCheck();
     // typed as Object so this class loads without PlaceholderAPI
     private Object expansion;
 
     @Override
     public void onEnable() {
         saveDefaultConfig();
+        addNewSettings();
         if (!new File(getDataFolder(), "menus.yml").exists()) {
             saveResource("menus.yml", false);
         }
@@ -105,6 +111,12 @@ public final class RoyalSacksPlugin extends JavaPlugin {
         }
 
         getServer().getPluginManager().registerEvents(new PickupListener(service), this);
+        // off unless the server's config.yml turns it on
+        if (setting("pickup.catch-given-items", false)) {
+            GivenItemsListener given = new GivenItemsListener(this, service);
+            service.onHanding(given::touch);
+            getServer().getPluginManager().registerEvents(given, this);
+        }
         if (eco) {
             // eco's telekinetic drops go straight into the inventory, past the pickup listener
             getServer().getPluginManager().registerEvents(new TelekinesisListener(service), this);
@@ -120,11 +132,13 @@ public final class RoyalSacksPlugin extends JavaPlugin {
         getCommand("sacks").setExecutor(command);
         getCommand("sacks").setTabCompleter(command);
         if (getServer().getPluginManager().isPluginEnabled("PlaceholderAPI")) {
-            SacksExpansion placeholders = new SacksExpansion(service, getPluginMeta().getVersion());
+            SacksExpansion placeholders = new SacksExpansion(this, service, getPluginMeta().getVersion());
             placeholders.register();
+            getServer().getPluginManager().registerEvents(placeholders, this);
             this.expansion = placeholders;
         }
         SacksApi.bind(service);
+        service.pruneLog(getConfig().getInt("log.keep-days", 30));
 
         // a reload with players online
         for (Player player : getServer().getOnlinePlayers()) {
@@ -133,6 +147,24 @@ public final class RoyalSacksPlugin extends JavaPlugin {
         getLogger().info("RoyalSacks enabled with " + service.registry().all().size() + " sacks holding "
                 + service.registry().items().size() + " items.");
         upgradeNotes();
+    }
+
+    // a value from the server's own config.yml, or fallback when it doesn't say (the jar's defaults don't count)
+    // pay-from-sacks ships switched on, but a server that has not chosen keeps the old behaviour
+    private void addNewSettings() {
+        ConfigFile file = ConfigFile.of(this, "config.yml").build();
+        try {
+            file.load();
+        } catch (BadYamlException broken) {
+            return;     // getConfig() has logged what is wrong with it
+        }
+        if (MissingKeys.in(file).leaveOut("upgrades.pay-from-sacks").applyAndLog()) {
+            reloadConfig();
+        }
+    }
+
+    private boolean setting(String path, boolean fallback) {
+        return getConfig().isSet(path) ? getConfig().getBoolean(path) : fallback;
     }
 
     private void upgradeNotes() {
@@ -223,7 +255,9 @@ public final class RoyalSacksPlugin extends JavaPlugin {
         SackService.Settings settings = new SackService.Settings(
                 pickup == null || pickup.getBoolean("enabled-by-default", true),
                 pickup == null || pickup.getBoolean("action-bar", true),
-                Math.max(1, pickup == null ? 60 : pickup.getLong("full-warning-seconds", 60)) * 1000L);
+                Math.max(1, pickup == null ? 60 : pickup.getLong("full-warning-seconds", 60)) * 1000L,
+                // new options keep the old behaviour on servers whose config.yml predates them
+                setting("upgrades.pay-from-sacks", false));
         if (flushTask != null) {
             flushTask.cancel();
             service.flush();
@@ -246,7 +280,7 @@ public final class RoyalSacksPlugin extends JavaPlugin {
             }
             SackStorage opened = SackStorage.mysql(new SackStorage.MySqlSettings(my.getString("host", "localhost"),
                     my.getInt("port", 3306), my.getString("database", "royalsacks"), my.getString("username", "root"),
-                    my.getString("password", ""), my.getString("properties", "useSSL=false"), my.getInt("pool-size", 10)));
+                    my.getString("password", ""), my.getString("properties", DatabaseSettings.DEFAULT_MYSQL_PROPERTIES), my.getInt("pool-size", 10)));
             getLogger().info("Connected to MySQL storage.");
             return opened;
         }

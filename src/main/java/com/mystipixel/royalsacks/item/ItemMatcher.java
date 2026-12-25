@@ -1,5 +1,6 @@
 package com.mystipixel.royalsacks.item;
 
+import com.mystipixel.royalcommon.hooks.RoyalItemsCheck;
 import com.willfp.eco.core.items.Items;
 import com.willfp.eco.core.items.TestableItem;
 import com.mystipixel.royalsacks.util.Text;
@@ -20,6 +21,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.function.Consumer;
+import java.util.function.Predicate;
 import java.util.function.UnaryOperator;
 
 /**
@@ -39,17 +41,25 @@ public final class ItemMatcher {
     private final Map<String, TestableItem> customById = new HashMap<>();
     private final int unknown;
     private final UnaryOperator<ItemStack> dress;
+    private final Predicate<ItemStack> dressedBefore;
 
     public ItemMatcher(Collection<String> ids, Consumer<String> warn) {
-        this(ids, warn, UnaryOperator.identity());
+        this(ids, warn, UnaryOperator.identity(), stack -> false);
+    }
+
+    public ItemMatcher(Collection<String> ids, Consumer<String> warn, RoyalItemsCheck royalItems) {
+        this(ids, warn, royalItems::dress, royalItems::isPlain);
     }
 
     /**
      * {@code dress} turns a plain vanilla stack into the form another plugin (RoyalItems) gives every drop of
      * that material; such stacks count as the vanilla item and withdrawals come out dressed the same way.
+     * {@code dressedBefore} knows the stacks it dressed under other settings than today's.
      */
-    public ItemMatcher(Collection<String> ids, Consumer<String> warn, UnaryOperator<ItemStack> dress) {
+    ItemMatcher(Collection<String> ids, Consumer<String> warn, UnaryOperator<ItemStack> dress,
+                Predicate<ItemStack> dressedBefore) {
         this.dress = dress;
+        this.dressedBefore = dressedBefore;
         this.eco = Bukkit.getPluginManager().isPluginEnabled("eco");
         List<String> unknown = new ArrayList<>();
         for (String id : ids) {
@@ -133,7 +143,7 @@ public final class ItemMatcher {
             ItemStack out = dress.apply(new ItemStack(m));
             return out == null ? new ItemStack(m) : out;
         });
-        return dressed.hasItemMeta() && stack.isSimilar(dressed);
+        return dressed.hasItemMeta() && stack.isSimilar(dressed) || dressedBefore.test(stack);
     }
 
     public boolean matches(String id, ItemStack stack) {

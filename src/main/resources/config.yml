@@ -31,3 +31,17 @@ pickup:
   action-bar: true
   # How often the "sack is full" message may repeat for the same sack, in seconds.
   full-warning-seconds: 60
+  # Also put items that other plugins give straight into the inventory (some eco rewards skip the drop
+  # event) into sacks, as long as the player has no other inventory open. Items the player moves themselves
+  # are never taken. Needs a restart to change.
+  catch-given-items: false
+
+upgrades:
+  # Item costs of a sack upgrade may also be paid from items stored in the player's sacks (the inventory pays
+  # first). Leave it out or set false to take them from the inventory only.
+  pay-from-sacks: true
+
+log:
+  # Withdrawals, upgrades, Bazaar sales and admin changes are logged for support questions
+  # (/sacks admin log <player>). Lines older than this many days are deleted at startup.
+  keep-days: 30
