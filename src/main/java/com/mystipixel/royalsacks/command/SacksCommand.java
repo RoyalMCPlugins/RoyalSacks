@@ -221,7 +221,21 @@ public final class SacksCommand implements TabExecutor {
                 messages.sendPlain(sender, "admin-usage", Map.of());
                 return;
             }
-            then.accept(new SackKey(id, scope));
+            // only a profile the player has: a typo must not store items where nobody can reach them
+            if (target instanceof Player online && online.isOnline() && scope.equals(service.scopeOf(online))) {
+                then.accept(new SackKey(id, scope));
+                return;
+            }
+            service.knownScopes(id).whenComplete((known, error) -> {
+                if (error != null) {
+                    messages.send(sender, "failed");
+                } else if (known.contains(scope)) {
+                    then.accept(new SackKey(id, scope));
+                } else {
+                    messages.sendPlain(sender, "admin-unknown-scope", Map.of("player", name, "scope", scope,
+                            "scopes", known.isEmpty() ? "-" : String.join(", ", known)));
+                }
+            });
             return;
         }
         if (target instanceof Player online && online.isOnline()) {

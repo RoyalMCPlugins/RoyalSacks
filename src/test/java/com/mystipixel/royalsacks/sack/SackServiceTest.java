@@ -622,6 +622,15 @@ class SackServiceTest {
     }
 
     @Test
+    void knownScopesAreTheStoredOnesAndGlobalWhenNotPerProfile() throws Exception {
+        UUID id = UUID.randomUUID();
+        when(storage.scopesOf(id)).thenReturn(List.of("profile-1"));
+        java.util.SortedSet<String> known = service.knownScopes(id).get();
+        assertEquals(java.util.Set.of("profile-1", ScopeResolver.GLOBAL), known);
+        org.junit.jupiter.api.Assertions.assertFalse(known.contains("profle-1"), "a typo isn't a profile");
+    }
+
+    @Test
     void anOfflinePlayersSacksCanBeGivenTakenAndReset() throws Exception {
         SackKey key = new SackKey(UUID.randomUUID(), "profile-1");
         org.junit.jupiter.api.Assertions.assertTrue(service.give(key, "wheat", 7, "Admin"));
