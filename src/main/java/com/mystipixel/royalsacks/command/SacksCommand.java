@@ -224,7 +224,8 @@ public final class SacksCommand implements TabExecutor {
                             tellOutcome(sender, error == null ? outcome : null, name));
                     return true;
                 }
-                profiles.oldData(50).whenComplete((players, error) -> {
+                // the list arrives on the database thread
+                profiles.oldData(50).whenComplete((players, error) -> Bukkit.getScheduler().runTask(plugin, () -> {
                     if (error != null) {
                         messages.send(sender, "failed");
                     } else if (players.isEmpty()) {
@@ -238,7 +239,7 @@ public final class SacksCommand implements TabExecutor {
                         messages.sendPlain(sender, "old-data-list", Map.of("count", String.valueOf(players.size()),
                                 "players", String.join(", ", names)));
                     }
-                });
+                }));
                 return true;
             }
             case "skyblock-removed" -> {

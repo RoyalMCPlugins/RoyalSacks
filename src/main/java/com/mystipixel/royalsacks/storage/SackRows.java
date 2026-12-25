@@ -22,6 +22,8 @@ import java.util.UUID;
 public final class SackRows implements ProfileRows {
 
     static final List<String> TABLES = List.of("sack_contents", "sack_tiers", "sack_owed");
+    // LIKE pattern: 8-4-4-4-12 characters
+    static final String UUID_SHAPE = "________-____-____-____-____________";
 
     private final SackStorage storage;
     private final String perPlayerWord;
@@ -39,8 +41,11 @@ public final class SackRows implements ProfileRows {
     @Override
     public boolean anyProfileRows(Connection c) throws SQLException {
         for (String table : TABLES) {
-            try (PreparedStatement st = c.prepareStatement("SELECT 1 FROM " + table + " WHERE scope <> ? LIMIT 1")) {
+            // a RoyalSkyblock profile id; another profile plugin's scopes (by placeholder) are not
+            try (PreparedStatement st = c.prepareStatement("SELECT 1 FROM " + table + " WHERE scope <> ? AND scope LIKE ?"
+                    + " LIMIT 1")) {
                 st.setString(1, perPlayerWord);
+                st.setString(2, UUID_SHAPE);
                 try (ResultSet rs = st.executeQuery()) {
                     if (rs.next()) {
                         return true;

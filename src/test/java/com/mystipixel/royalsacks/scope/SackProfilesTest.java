@@ -211,4 +211,14 @@ class SackProfilesTest {
         assertEquals(0.0, storage.takeOwed(ann, "solo"));
         assertEquals(0.0, storage.takeOwed(ann, "coop"));
     }
+
+    @Test
+    void anotherProfilePluginsScopesDontCountAsRoyalSkyblockData() throws Exception {
+        SackRows rows = new SackRows(storage, ScopeResolver.GLOBAL);
+        put(ann, ScopeResolver.GLOBAL, "wheat", 1);
+        put(ann, "Ann", "wheat", 1);
+        org.junit.jupiter.api.Assertions.assertFalse(storage.tx().<Boolean>inTransaction(tx -> rows.anyProfileRows(tx.connection())));
+        put(ann, UUID.randomUUID().toString(), "wheat", 1);
+        assertTrue(storage.tx().<Boolean>inTransaction(tx -> rows.anyProfileRows(tx.connection())));
+    }
 }

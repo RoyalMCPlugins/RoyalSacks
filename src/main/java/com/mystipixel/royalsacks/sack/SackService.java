@@ -190,6 +190,10 @@ public final class SackService {
         SackKey key = keyFor(player);
         if (key != null) {
             load(key);
+            if (!scopes.byProfileId()) {
+                // with profiles the helper says when a profile is in use (profileLoaded); without, it's now
+                payOwed(player, key);
+            }
         }
     }
 
@@ -583,6 +587,17 @@ public final class SackService {
         return write(deltas, true);
     }
 
+    // changes that failed to write go where their key's sacks are now: a coop payout may have moved them meanwhile
+    private List<SackStorage.Delta> whereNow(List<SackStorage.Delta> deltas) {
+        List<SackStorage.Delta> out = new ArrayList<>(deltas.size());
+        for (SackStorage.Delta d : deltas) {
+            SackKey now = scopes.whereNow(new SackKey(d.owner(), d.scope()));
+            out.add(now.owner().equals(d.owner()) && now.scope().equals(d.scope()) ? d
+                    : new SackStorage.Delta(now.owner(), now.scope(), d.itemId(), d.qty()));
+        }
+        return out;
+    }
+
     // split: after a failure, retry each player's changes on their own, so one bad row (an overflow, a
     // constraint) can't hold back everyone else's pickups until shutdown
     private CompletableFuture<Void> write(List<SackStorage.Delta> deltas, boolean split) {
@@ -590,7 +605,7 @@ public final class SackService {
             return CompletableFuture.completedFuture(null);
         }
         if (closing) {
-            pending.restore(deltas);
+            pending.restore(whereNow(deltas));
             return CompletableFuture.completedFuture(null);
         }
         long seq = ++writeSeq;
@@ -620,7 +635,7 @@ public final class SackService {
                 log.warning("Could not write " + deltas.size() + " sack changes for " + byKey.keySet()
                         + "; retrying with the next flush: " + error);
             }
-            pending.restore(deltas);
+            pending.restore(whereNow(deltas));
         }, db.mainThread()).thenApply(ok -> null);
     }
 
@@ -868,7 +883,8 @@ public final class SackService {
             }
             if (paidWith != null) {
                 Player now = live(player);
-                if (now != null && key.equals(keyFor(now))) {
+                // without profiles there is one purse per player: refund it at once, online or not
+                if (!scopes.byProfileId() || now != null && key.equals(keyFor(now))) {
                     refundCoins(paidWith, player, next.coins(), sackId);
                 } else {
                     // the coins came from the profile that paid: owed to it, paid when the player is back on it
@@ -1004,6 +1020,18 @@ public final class SackService {
 
     private void owe(SackKey paidFrom, double coins, String name, String sackId) {
         SackKey key = scopes.whereNow(paidFrom);
+        if (closing) {
+            // the database thread has stopped: note it here, at shutdown, rather than drop it
+            try {
+                storage.addOwed(key.owner(), key.scope(), coins);
+                log.info("A failed " + sackId + " upgrade owes " + coins + " coins to " + name + " (" + key
+                        + "); paid when they are back on that profile.");
+            } catch (SQLException e) {
+                log.log(Level.SEVERE, "Could not note " + coins + " coins owed to " + name + " (" + key + ") after a"
+                        + " failed " + sackId + " upgrade; pay them back by hand.", e);
+            }
+            return;
+        }
         db.submit("owe " + coins + " coins to " + key, () -> {
             storage.addOwed(key.owner(), key.scope(), coins);
             return null;
@@ -1022,9 +1050,20 @@ public final class SackService {
         if (!vault.isReady()) {
             return;
         }
-        db.submit("coins owed to " + key, () -> storage.takeOwed(key.owner(), key.scope()))
-                .whenCompleteAsync((coins, error) -> {
-                    if (error != null || coins == null || coins <= 0) {
+        java.util.concurrent.atomic.AtomicReference<Double> taken = new java.util.concurrent.atomic.AtomicReference<>(0.0);
+        CompletableFuture<Boolean> took = db.submit("coins owed to " + key, () -> {
+            double owed = storage.takeOwed(key.owner(), key.scope());
+            if (owed > 0) {
+                // in the console before it is paid, so a crash in between can be put right by hand
+                log.info("Paying " + owed + " coins owed to " + player.getName() + " (" + key + ").");
+            }
+            taken.set(owed);
+            return owed > 0;
+        });
+        // tracked, so a stop before the result arrives still pays (or owes again) instead of dropping it
+        track(took, null, "paying coins owed to " + player.getName() + " (" + key + ")", (any, error) -> {
+                    double coins = taken.get();
+                    if (error != null || !Boolean.TRUE.equals(any) || coins <= 0) {
                         return;
                     }
                     Player now = live(player);
@@ -1042,7 +1081,7 @@ public final class SackService {
                     } else {
                         owe(key, coins, player.getName(), "earlier");
                     }
-                }, db.mainThread());
+                });
     }
 
     /**
@@ -1399,7 +1438,7 @@ public final class SackService {
         List<SackStorage.Delta> rest = pending.drainAll();
         for (Unconfirmed write : unconfirmed.values()) {
             if (write.result().isCompletedExceptionally()) {
-                rest.addAll(write.deltas());
+                rest.addAll(whereNow(write.deltas()));
             }
         }
         unconfirmed.clear();
