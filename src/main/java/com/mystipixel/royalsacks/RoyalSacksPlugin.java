@@ -241,7 +241,7 @@ public final class RoyalSacksPlugin extends JavaPlugin {
         reloadConfig();
         messages.reload();
         this.scopes = new ScopeResolver(getConfig().getString("sacks.scope-placeholder", "%royalskyblock_profile_id%"),
-                scopes);
+                scopes, getLogger()::warning);
         SackRegistry registry = SackRegistry.load(new File(getDataFolder(), "sacks"), getLogger()::warning);
         TierOrderCheck.check(registry, new File(getDataFolder(), "data/size-order.yml"), getLogger()::warning);
         Set<String> ids = new LinkedHashSet<>(registry.items());

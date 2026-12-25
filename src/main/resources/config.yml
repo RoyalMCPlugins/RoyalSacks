@@ -17,9 +17,9 @@ storage:
     pool-size: 10
 
 sacks:
-  # If this placeholder resolves (RoyalSkyblock + PlaceholderAPI), each profile has its own sacks;
-  # otherwise each player has one set. Blank it to force one set per player.
-  # In per-profile mode a player with no active profile has no sacks.
+  # With RoyalSkyblock, each profile has its own sacks (PlaceholderAPI isn't needed, and this setting
+  # is not used). Without it, each player has one set, unless this names another profile plugin's
+  # placeholder (needs PlaceholderAPI). A player with no active profile has no sacks.
   scope-placeholder: "%royalskyblock_profile_id%"
 
 pickup:
