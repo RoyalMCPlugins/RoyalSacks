@@ -1,5 +1,10 @@
 package com.mystipixel.royalsacks;
 
+import com.mystipixel.royalcommon.storage.DatabaseSettings;
+import com.mystipixel.royalcommon.hooks.RoyalItemsCheck;
+import com.mystipixel.royalcommon.config.MissingKeys;
+import com.mystipixel.royalcommon.config.ConfigFile;
+import com.mystipixel.royalcommon.config.BadYamlException;
 import com.mystipixel.royalcommon.storage.DbExecutor;
 import com.mystipixel.royalcommon.storage.MainThread;
 import com.mystipixel.royalsacks.api.SacksApi;
@@ -10,7 +15,6 @@ import com.mystipixel.royalsacks.gui.SackMenuListener;
 import com.mystipixel.royalsacks.hooks.BazaarHook;
 import com.mystipixel.royalsacks.hooks.EconGuardHook;
 import com.mystipixel.royalsacks.hooks.SacksExpansion;
-import com.mystipixel.royalsacks.hooks.RoyalItemsBridge;
 import com.mystipixel.royalsacks.hooks.SkyblockEvents;
 import com.mystipixel.royalsacks.hooks.SkyblockSave;
 import com.mystipixel.royalsacks.hooks.TelekinesisListener;
@@ -62,13 +66,14 @@ public final class RoyalSacksPlugin extends JavaPlugin {
     private SackMenu menu;
     private BukkitTask flushTask;
     private Set<String> itemIds = Set.of();
-    private final RoyalItemsBridge royalItems = new RoyalItemsBridge();
+    private final RoyalItemsCheck royalItems = new RoyalItemsCheck();
     // typed as Object so this class loads without PlaceholderAPI
     private Object expansion;
 
     @Override
     public void onEnable() {
         saveDefaultConfig();
+        addNewSettings();
         if (!new File(getDataFolder(), "menus.yml").exists()) {
             saveResource("menus.yml", false);
         }
@@ -145,6 +150,19 @@ public final class RoyalSacksPlugin extends JavaPlugin {
     }
 
     // a value from the server's own config.yml, or fallback when it doesn't say (the jar's defaults don't count)
+    // pay-from-sacks ships switched on, but a server that has not chosen keeps the old behaviour
+    private void addNewSettings() {
+        ConfigFile file = ConfigFile.of(this, "config.yml").build();
+        try {
+            file.load();
+        } catch (BadYamlException broken) {
+            return;     // getConfig() has logged what is wrong with it
+        }
+        if (MissingKeys.in(file).leaveOut("upgrades.pay-from-sacks").applyAndLog()) {
+            reloadConfig();
+        }
+    }
+
     private boolean setting(String path, boolean fallback) {
         return getConfig().isSet(path) ? getConfig().getBoolean(path) : fallback;
     }
@@ -262,7 +280,7 @@ public final class RoyalSacksPlugin extends JavaPlugin {
             }
             SackStorage opened = SackStorage.mysql(new SackStorage.MySqlSettings(my.getString("host", "localhost"),
                     my.getInt("port", 3306), my.getString("database", "royalsacks"), my.getString("username", "root"),
-                    my.getString("password", ""), my.getString("properties", "useSSL=false"), my.getInt("pool-size", 10)));
+                    my.getString("password", ""), my.getString("properties", DatabaseSettings.DEFAULT_MYSQL_PROPERTIES), my.getInt("pool-size", 10)));
             getLogger().info("Connected to MySQL storage.");
             return opened;
         }

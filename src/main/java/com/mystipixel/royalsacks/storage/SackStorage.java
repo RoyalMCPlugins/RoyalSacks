@@ -1,5 +1,6 @@
 package com.mystipixel.royalsacks.storage;
 
+import com.mystipixel.royalcommon.storage.Database;
 import com.mystipixel.royalcommon.storage.Dialect;
 import com.mystipixel.royalcommon.storage.SchemaVersion;
 import com.mystipixel.royalcommon.storage.TxRunner;
@@ -27,6 +28,7 @@ import java.util.logging.Logger;
 public final class SackStorage {
 
     static final int SCHEMA_VERSION = 1;
+    private static final int LOCK_WAIT_SECONDS = 10;
 
     /** Contents and unlocked tiers of one player's sacks in one scope. */
     public record Snapshot(Map<String, Long> contents, Map<String, Integer> tiers) {
@@ -70,6 +72,8 @@ public final class SackStorage {
         hikari.setUsername(my.username());
         hikari.setPassword(my.password());
         hikari.setMaximumPoolSize(Math.max(1, my.poolSize()));
+        // a server that hangs in the middle of a save must not hold up this one for InnoDB's 50 seconds
+        hikari.setConnectionInitSql(Database.lockWaitSql(LOCK_WAIT_SECONDS));
         return open(hikari);
     }
 
