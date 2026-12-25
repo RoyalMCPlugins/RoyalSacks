@@ -286,34 +286,28 @@ class SackServiceTest {
     }
 
     @Test
-    void aMoveWritesPendingChangesFirstAndRereadsTheTarget() throws Exception {
+    void aLoadedProfileIsReadAgainAndItsOwedCoinsArePaid() throws Exception {
         Player player = loaded(5);
-        SackKey to = new SackKey(player.getUniqueId(), ScopeResolver.GLOBAL);
-        SackKey from = new SackKey(player.getUniqueId(), "old-coop");
-        service.give(player, "wheat", 3);
-        when(storage.move(from.owner(), from.scope(), to.owner(), to.scope(), true)).thenReturn(40L);
-        when(storage.load(to.owner(), to.scope())).thenReturn(new SackStorage.Snapshot(Map.of("wheat", 48L), Map.of()));
+        SackKey key = new SackKey(player.getUniqueId(), ScopeResolver.GLOBAL);
+        when(storage.load(key.owner(), key.scope())).thenReturn(new SackStorage.Snapshot(Map.of("wheat", 9L), Map.of()));
+        when(storage.takeOwed(key.owner(), key.scope())).thenReturn(250.0);
+        when(vault.isReady()).thenReturn(true);
+        when(vault.deposit(player, 250.0)).thenReturn(true);
 
-        assertEquals(40L, service.move(from, to, true).join());
+        service.profileLoaded(key);
 
-        assertEquals(1, applied.size(), "the pending +3 is written before the move");
-        assertEquals(48, service.state(to).amount("wheat"));
+        assertEquals(9L, service.state(key).amount("wheat"), "read again although it was in memory");
+        verify(vault).deposit(player, 250.0);
     }
 
     @Test
-    void aMoveTheDatabaseRefusedIsTriedAgainWithTheNextFlush() throws Exception {
-        SackKey from = new SackKey(UUID.randomUUID(), "coop");
-        SackKey to = new SackKey(from.owner(), "solo");
-        when(storage.move(from.owner(), "coop", to.owner(), "solo", true))
-                .thenThrow(new SQLException("Communications link failure", "08S01"))
-                .thenReturn(12L);
-
-        service.move(from, to, true);
-        service.flush();
-
-        verify(storage, org.mockito.Mockito.times(2)).move(from.owner(), "coop", to.owner(), "solo", true);
-        service.flush();
-        verify(storage, org.mockito.Mockito.times(2)).move(from.owner(), "coop", to.owner(), "solo", true);
+    void forgetWritesWhatIsPendingAndDropsTheCopy() throws Exception {
+        Player player = loaded(5);
+        SackKey key = new SackKey(player.getUniqueId(), ScopeResolver.GLOBAL);
+        service.give(player, "wheat", 3);
+        service.forget(key);
+        assertEquals(List.of(new SackStorage.Delta(key.owner(), key.scope(), "wheat", 3)), applied.get(applied.size() - 1));
+        org.junit.jupiter.api.Assertions.assertNull(service.state(key));
     }
 
     @Test

@@ -6,7 +6,13 @@ import com.mystipixel.royalcommon.config.MissingKeys;
 import com.mystipixel.royalcommon.config.ConfigFile;
 import com.mystipixel.royalcommon.config.BadYamlException;
 import com.mystipixel.royalcommon.storage.DbExecutor;
-import com.mystipixel.royalcommon.storage.MainThread;
+import com.mystipixel.royalcommon.profile.ProfileKey;
+import com.mystipixel.royalcommon.profile.ProfileListener;
+import com.mystipixel.royalcommon.profile.ProfileRows;
+import com.mystipixel.royalcommon.profile.ProfileScope;
+import com.mystipixel.royalcommon.profile.Skyblock;
+import com.mystipixel.royalcommon.storage.MainQueue;
+import com.mystipixel.royalcommon.storage.ServerId;
 import com.mystipixel.royalsacks.api.SacksApi;
 import com.mystipixel.royalsacks.command.SacksCommand;
 import com.mystipixel.royalsacks.gui.SackHolder;
@@ -15,7 +21,6 @@ import com.mystipixel.royalsacks.gui.SackMenuListener;
 import com.mystipixel.royalsacks.hooks.BazaarHook;
 import com.mystipixel.royalsacks.hooks.EconGuardHook;
 import com.mystipixel.royalsacks.hooks.SacksExpansion;
-import com.mystipixel.royalsacks.hooks.SkyblockEvents;
 import com.mystipixel.royalsacks.hooks.SkyblockSave;
 import com.mystipixel.royalsacks.hooks.TelekinesisListener;
 import com.mystipixel.royalsacks.hooks.VaultHook;
@@ -27,7 +32,10 @@ import com.mystipixel.royalsacks.sack.SackDefinition;
 import com.mystipixel.royalsacks.sack.SackRegistry;
 import com.mystipixel.royalsacks.sack.SackService;
 import com.mystipixel.royalsacks.sack.TierOrderCheck;
+import com.mystipixel.royalsacks.sack.SackKey;
+import com.mystipixel.royalsacks.scope.SackScopes;
 import com.mystipixel.royalsacks.scope.ScopeResolver;
+import com.mystipixel.royalsacks.storage.SackRows;
 import com.mystipixel.royalsacks.storage.SackStorage;
 import com.mystipixel.royalsacks.util.BundledYaml;
 import com.mystipixel.royalsacks.util.UpgradeNotes;
@@ -61,6 +69,7 @@ public final class RoyalSacksPlugin extends JavaPlugin {
     private SackStorage storage;
     private DbExecutor db;
     private ScopeResolver scopes;
+    private ProfileScope profiles;
     private MessageManager messages;
     private SackService service;
     private SackMenu menu;
@@ -90,7 +99,8 @@ public final class RoyalSacksPlugin extends JavaPlugin {
             getServer().getPluginManager().disablePlugin(this);
             return;
         }
-        this.db = new DbExecutor("RoyalSacks", MainThread.bukkit(this), getLogger());
+        // a queue, not plain scheduler tasks: an eco plugin's reload cancels those, and a move would stay closed
+        this.db = new DbExecutor("RoyalSacks", MainQueue.bukkit(this), getLogger());
         this.messages = new MessageManager(this);
         VaultHook vault = new VaultHook();
         if (!vault.setup()) {
@@ -100,7 +110,22 @@ public final class RoyalSacksPlugin extends JavaPlugin {
         if (econGuard.isPresent()) {
             getLogger().info("EconGuard detected: coins paid for bigger sacks are reported to it.");
         }
-        this.service = new SackService(db, storage, messages, vault, econGuard, new SkyblockSave(), getLogger(), () -> scopes);
+        try {
+            this.profiles = ProfileScope.builder(this)
+                    .perPlayerWord(ScopeResolver.GLOBAL)
+                    .rows(new SackRows(storage, ScopeResolver.GLOBAL), storage.tx(), db, "royalsacks",
+                            ServerId.resolve(getConfig().getString("storage.server-id", ""), getDataFolder().toPath()))
+                    .listener(new Profiles())
+                    .build();
+        } catch (IOException | RuntimeException e) {
+            getLogger().log(Level.SEVERE, "Could not set up profiles, disabling RoyalSacks: " + e.getMessage(), e);
+            db.shutdown(Duration.ofSeconds(5));
+            storage.close();
+            getServer().getPluginManager().disablePlugin(this);
+            return;
+        }
+        this.service = new SackService(db, storage, messages, vault, econGuard, new SkyblockSave(), getLogger(),
+                new SackScopes(profiles, () -> scopes));
         this.menu = new SackMenu(service, messages, BundledYaml.load(this, "menus.yml"), new BazaarHook());
         // eco plugins register their items a few ticks after the server finishes starting, so EcoItems ids
         // don't resolve yet: load quietly now, then retry until they appear
@@ -122,11 +147,12 @@ public final class RoyalSacksPlugin extends JavaPlugin {
             getServer().getPluginManager().registerEvents(new TelekinesisListener(service), this);
         }
         getServer().getPluginManager().registerEvents(new SackMenuListener(this, service, menu), this);
-        if (getServer().getPluginManager().isPluginEnabled("RoyalSkyblock")) {
-            int hooked = new SkyblockEvents(this, service, messages).register();
-            if (hooked > 0) {
-                getLogger().info("Following " + hooked + " RoyalSkyblock profile and coop events.");
-            }
+        try {
+            profiles.start();
+        } catch (Exception e) {
+            getLogger().log(Level.SEVERE, "Could not start profiles, disabling RoyalSacks: " + e.getMessage(), e);
+            getServer().getPluginManager().disablePlugin(this);
+            return;
         }
         SacksCommand command = new SacksCommand(this);
         getCommand("sacks").setExecutor(command);
@@ -193,6 +219,9 @@ public final class RoyalSacksPlugin extends JavaPlugin {
     @Override
     public void onDisable() {
         SacksApi.bind(null);
+        if (profiles != null) {
+            profiles.stop();
+        }
         if (flushTask != null) {
             flushTask.cancel();
         }
@@ -266,6 +295,69 @@ public final class RoyalSacksPlugin extends JavaPlugin {
         menu.reload(BundledYaml.load(this, "menus.yml"));
         long flushTicks = Math.max(1, pickup == null ? 3 : pickup.getLong("flush-seconds", 3)) * 20L;
         this.flushTask = getServer().getScheduler().runTaskTimer(this, service::flush, flushTicks, flushTicks);
+    }
+
+    /** The shared profile helper, for staff commands. */
+    public ProfileScope profiles() {
+        return profiles;
+    }
+
+    private static SackKey sackKey(ProfileKey key) {
+        return new SackKey(key.player(), key.scope() == null ? ScopeResolver.GLOBAL : key.scope());
+    }
+
+    // what the profile helper tells RoyalSacks; the moves themselves are SackRows
+    private final class Profiles implements ProfileListener {
+
+        @Override
+        public void loaded(ProfileKey key, boolean join) {
+            if (service != null) {
+                service.profileLoaded(sackKey(key));
+            }
+        }
+
+        @Override
+        public void forget(ProfileKey key) {
+            SackKey sacks = sackKey(key);
+            Player player = getServer().getPlayer(key.player());
+            if (player != null && player.getOpenInventory().getTopInventory().getHolder(false) instanceof SackHolder holder
+                    && sacks.equals(holder.key())) {
+                player.closeInventory();
+            }
+            if (service != null) {
+                service.forget(sacks);
+            }
+        }
+
+        @Override
+        public void beforeSwitch(Skyblock.BeforeSwitch event) {
+            // a withdrawal or upgrade still waiting on the database belongs to the profile being left
+            if (service != null && !event.forced() && service.busy(event.player())) {
+                event.deny(messages.get("busy"));
+            }
+        }
+
+        @Override
+        public void oldDataWaits(java.util.UUID player) {
+            Player online = getServer().getPlayer(player);
+            if (online != null) {
+                messages.send(online, "old-sacks-wait");
+            }
+        }
+
+        @Override
+        public void oldDataMoved(ProfileKey to) {
+            Player online = getServer().getPlayer(to.player());
+            if (online != null) {
+                messages.send(online, "old-sacks-moved");
+            }
+        }
+
+        @Override
+        public void moved(ProfileKey from, ProfileKey to, ProfileRows.Why why) {
+            getLogger().info(to == null ? "Deleted the sacks of " + from + " (" + why + ")."
+                    : "Moved the sacks of " + from + " to " + to + " (" + why + ").");
+        }
     }
 
     private SackStorage openStorage() throws Exception {

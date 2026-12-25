@@ -133,6 +133,9 @@ public final class SacksCommand implements TabExecutor {
             messages.send(sender, "no-permission");
             return;
         }
+        if (args.length >= 2 && profileAdmin(sender, args)) {
+            return;
+        }
         if (args.length < 3) {
             messages.sendPlain(sender, "admin-usage", Map.of());
             return;
@@ -203,6 +206,100 @@ public final class SacksCommand implements TabExecutor {
         }
     }
 
+    // old-data [move <player>], skyblock-removed [confirm], hand-back <player> <profile>; true when handled
+    private boolean profileAdmin(CommandSender sender, String[] args) {
+        MessageManager messages = plugin.messages();
+        com.mystipixel.royalcommon.profile.ProfileScope profiles = plugin.profiles();
+        String action = args[1].toLowerCase(Locale.ROOT);
+        switch (action) {
+            case "old-data" -> {
+                if (args.length >= 4 && args[2].equalsIgnoreCase("move")) {
+                    OfflinePlayer target = known(args[3]);
+                    if (target == null) {
+                        messages.sendPlain(sender, "player-not-found", Map.of("player", args[3]));
+                        return true;
+                    }
+                    String name = target.getName() != null ? target.getName() : args[3];
+                    profiles.moveOldData(target.getUniqueId()).whenComplete((outcome, error) ->
+                            tellOutcome(sender, error == null ? outcome : null, name));
+                    return true;
+                }
+                profiles.oldData(50).whenComplete((players, error) -> {
+                    if (error != null) {
+                        messages.send(sender, "failed");
+                    } else if (players.isEmpty()) {
+                        messages.sendPlain(sender, "old-data-none", Map.of());
+                    } else {
+                        List<String> names = new ArrayList<>();
+                        for (UUID id : players) {
+                            OfflinePlayer p = Bukkit.getOfflinePlayer(id);
+                            names.add(p.getName() != null ? p.getName() : id.toString());
+                        }
+                        messages.sendPlain(sender, "old-data-list", Map.of("count", String.valueOf(players.size()),
+                                "players", String.join(", ", names)));
+                    }
+                });
+                return true;
+            }
+            case "skyblock-removed" -> {
+                if (args.length >= 3 && args[2].equalsIgnoreCase("confirm")) {
+                    boolean done;
+                    try {
+                        done = profiles.confirmRemoval(sender.getName());
+                    } catch (java.io.IOException e) {
+                        plugin.getLogger().log(java.util.logging.Level.SEVERE, "Could not note the removal", e);
+                        messages.send(sender, "failed");
+                        return true;
+                    }
+                    messages.sendPlain(sender, done ? "skyblock-removed-confirmed" : "skyblock-removed-still-here", Map.of());
+                } else {
+                    messages.sendPlain(sender, "skyblock-removed-explain", Map.of());
+                }
+                return true;
+            }
+            case "hand-back" -> {
+                if (args.length < 4) {
+                    messages.sendPlain(sender, "admin-usage", Map.of());
+                    return true;
+                }
+                OfflinePlayer target = known(args[2]);
+                UUID profile;
+                try {
+                    profile = UUID.fromString(args[3]);
+                } catch (IllegalArgumentException e) {
+                    messages.sendPlain(sender, "admin-usage", Map.of());
+                    return true;
+                }
+                if (target == null) {
+                    messages.sendPlain(sender, "player-not-found", Map.of("player", args[2]));
+                    return true;
+                }
+                String name = target.getName() != null ? target.getName() : args[2];
+                profiles.handBack(target.getUniqueId(), profile).whenComplete((outcome, error) ->
+                        tellOutcome(sender, error == null ? outcome : null, name));
+                return true;
+            }
+            default -> {
+                return false;
+            }
+        }
+    }
+
+    private void tellOutcome(CommandSender sender, com.mystipixel.royalcommon.profile.ProfileScope.Outcome outcome,
+                             String name) {
+        String key = outcomeKey(outcome);
+        plugin.messages().sendPlain(sender, key, Map.of("player", name));
+    }
+
+    private static OfflinePlayer known(String name) {
+        OfflinePlayer target = Bukkit.getPlayerExact(name);
+        return target != null ? target : Bukkit.getOfflinePlayerIfCached(name);
+    }
+
+    public static String outcomeKey(com.mystipixel.royalcommon.profile.ProfileScope.Outcome outcome) {
+        return "profile-outcome-" + (outcome == null ? "failed" : outcome.name().toLowerCase(Locale.ROOT).replace('_', '-'));
+    }
+
     // a sack id: its items; null when it isn't one
     private List<String> resetItems(String arg) {
         SackService service = plugin.service();
@@ -241,7 +338,7 @@ public final class SacksCommand implements TabExecutor {
         if (target instanceof Player online && online.isOnline()) {
             SackKey key = service.keyFor(online);
             if (key == null) {
-                messages.send(sender, "no-profile");
+                messages.send(sender, service.whyNot(online));
                 return;
             }
             then.accept(key);
@@ -360,7 +457,12 @@ public final class SacksCommand implements TabExecutor {
                 || (args[0].equalsIgnoreCase("pickup") && !isOnOff(args[1])))) {
             options.addAll(List.of("on", "off"));
         } else if (admin && args.length == 2 && args[0].equalsIgnoreCase("admin")) {
-            options.addAll(List.of("give", "take", "view", "reset", "log"));
+            options.addAll(List.of("give", "take", "view", "reset", "log", "old-data", "skyblock-removed", "hand-back"));
+        } else if (admin && args.length == 3 && args[0].equalsIgnoreCase("admin") && args[1].equalsIgnoreCase("old-data")) {
+            options.add("move");
+        } else if (admin && args.length == 3 && args[0].equalsIgnoreCase("admin")
+                && args[1].equalsIgnoreCase("skyblock-removed")) {
+            options.add("confirm");
         } else if (admin && args.length == 3 && args[0].equalsIgnoreCase("admin")) {
             Bukkit.getOnlinePlayers().forEach(p -> options.add(p.getName()));
         } else if (admin && args.length == 4 && args[0].equalsIgnoreCase("admin")
