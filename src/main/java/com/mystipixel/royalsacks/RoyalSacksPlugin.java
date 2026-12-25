@@ -17,6 +17,7 @@ import com.mystipixel.royalsacks.hooks.TelekinesisListener;
 import com.mystipixel.royalsacks.hooks.VaultHook;
 import com.mystipixel.royalsacks.item.ItemMatcher;
 import com.mystipixel.royalsacks.message.MessageManager;
+import com.mystipixel.royalsacks.sack.GivenItemsListener;
 import com.mystipixel.royalsacks.sack.PickupListener;
 import com.mystipixel.royalsacks.sack.SackDefinition;
 import com.mystipixel.royalsacks.sack.SackRegistry;
@@ -105,6 +106,12 @@ public final class RoyalSacksPlugin extends JavaPlugin {
         }
 
         getServer().getPluginManager().registerEvents(new PickupListener(service), this);
+        // off unless the server's config.yml turns it on
+        if (setting("pickup.catch-given-items", false)) {
+            GivenItemsListener given = new GivenItemsListener(this, service);
+            service.onHanding(given::touch);
+            getServer().getPluginManager().registerEvents(given, this);
+        }
         if (eco) {
             // eco's telekinetic drops go straight into the inventory, past the pickup listener
             getServer().getPluginManager().registerEvents(new TelekinesisListener(service), this);

@@ -79,6 +79,8 @@ public final class SackService {
     private final Map<SackKey, SackState> states = new HashMap<>();
     private final Map<SackKey, CompletableFuture<SackState>> loading = new HashMap<>();
     private final Map<UUID, Boolean> pickup = new HashMap<>();
+    // told before this plugin puts items into an inventory, so they aren't taken for items given by others
+    private Consumer<UUID> handing = id -> { };
     // per player: the sacks ("sack:<id>") and items ("item:<id>") auto-pickup is off for
     private final Map<UUID, Set<String>> pickupOff = new HashMap<>();
     private final PendingDeltas pending = new PendingDeltas();
@@ -284,6 +286,11 @@ public final class SackService {
     /** Asks for the player to be saved after the next flush. For items the player dropped that a sack took. */
     public void saveAfterFlush(Player player) {
         saveDue.add(player.getUniqueId());
+    }
+
+    /** Called with a player's id just before this plugin puts items into their inventory. */
+    public void onHanding(Consumer<UUID> listener) {
+        this.handing = listener == null ? id -> { } : listener;
     }
 
     /** Whether auto-pickup is on for one sack: the player's main switch and that sack's. */
@@ -647,6 +654,7 @@ public final class SackService {
                 break;
             }
             left -= stack.getAmount();
+            handing.accept(player.getUniqueId());
             for (ItemStack rest : player.getInventory().addItem(stack).values()) {
                 overflow += rest.getAmount();
             }
@@ -813,6 +821,7 @@ public final class SackService {
         }
         Player player = live(clicked);
         if (player != null && key.equals(keyFor(player))) {
+            handing.accept(player.getUniqueId());
             for (ItemStack rest : player.getInventory().addItem(items.toArray(new ItemStack[0])).values()) {
                 player.getWorld().dropItemNaturally(player.getLocation(), rest);
             }
