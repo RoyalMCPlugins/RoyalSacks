@@ -500,6 +500,7 @@ class SackServiceTest {
         assertEquals(1, service.state(new SackKey(id, ScopeResolver.GLOBAL)).storedTier("mining"));
         verify(messages).send(org.mockito.ArgumentMatchers.eq(player), org.mockito.ArgumentMatchers.eq("upgrade-from-sack"),
                 any());
+        verify(skyblock).save(id);
     }
 
     @Test
