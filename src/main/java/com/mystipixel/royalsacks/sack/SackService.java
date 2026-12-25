@@ -79,6 +79,8 @@ public final class SackService {
     private final Map<SackKey, SackState> states = new HashMap<>();
     private final Map<SackKey, CompletableFuture<SackState>> loading = new HashMap<>();
     private final Map<UUID, Boolean> pickup = new HashMap<>();
+    // per player: the sacks ("sack:<id>") and items ("item:<id>") auto-pickup is off for
+    private final Map<UUID, Set<String>> pickupOff = new HashMap<>();
     private final PendingDeltas pending = new PendingDeltas();
     private final Map<UUID, Long> picked = new HashMap<>();
     private final Map<String, Long> fullWarned = new HashMap<>();
@@ -176,6 +178,13 @@ public final class SackService {
                         pickup.putIfAbsent(id, on);
                     }
                 }, db.mainThread());
+        db.submit("pickup choices " + id, () -> storage.pickupOff(id))
+                .thenAcceptAsync(off -> {
+                    if (Bukkit.getPlayer(id) != null) {
+                        // a switch turned off while this was read is kept
+                        pickupOff.computeIfAbsent(id, k -> new HashSet<>()).addAll(off);
+                    }
+                }, db.mainThread());
         SackKey key = keyFor(player);
         if (key != null) {
             load(key);
@@ -197,6 +206,7 @@ public final class SackService {
             states.remove(key);
         }
         pickup.remove(id);
+        pickupOff.remove(id);
         picked.remove(id);
     }
 
@@ -276,8 +286,48 @@ public final class SackService {
         saveDue.add(player.getUniqueId());
     }
 
+    /** Whether auto-pickup is on for one sack: the player's main switch and that sack's. */
+    public boolean sackPickup(Player player, String sackId) {
+        Set<String> off = pickupOff.get(player.getUniqueId());
+        return off == null || !off.contains("sack:" + sackId);
+    }
+
+    /** Whether auto-pickup is on for one item, apart from its sack's switch. */
+    public boolean itemPickup(Player player, String itemId) {
+        Set<String> off = pickupOff.get(player.getUniqueId());
+        return off == null || !off.contains("item:" + itemId);
+    }
+
+    public void setSackPickup(Player player, String sackId, boolean on) {
+        setPickupChoice(player, "sack:" + sackId, on);
+    }
+
+    public void setItemPickup(Player player, String itemId, boolean on) {
+        setPickupChoice(player, "item:" + itemId, on);
+    }
+
+    private void setPickupChoice(Player player, String entry, boolean on) {
+        UUID id = player.getUniqueId();
+        Set<String> off = pickupOff.computeIfAbsent(id, k -> new HashSet<>());
+        if (on) {
+            off.remove(entry);
+        } else {
+            off.add(entry);
+        }
+        db.submit("pickup choice " + entry + " for " + id, () -> {
+            storage.setPickupOff(id, entry, !on);
+            return null;
+        });
+    }
+
+    // the main switch, the sack's and the item's
+    private boolean picksUp(Player player, SackDefinition sack, String itemId) {
+        return pickupEnabled(player) && sackPickup(player, sack.id()) && itemPickup(player, itemId);
+    }
+
     public int pickup(Player player, String itemId, int amount) {
-        if (!pickupEnabled(player)) {
+        SackDefinition sack = registry.sackOf(itemId);
+        if (sack == null || !picksUp(player, sack, itemId)) {
             return 0;
         }
         return deposit(player, itemId, amount, true);
@@ -288,11 +338,8 @@ public final class SackService {
      * the player, as a pickup does, when that sack is full. Never blocks.
      */
     public boolean canTake(Player player, String itemId) {
-        if (!pickupEnabled(player)) {
-            return false;
-        }
         SackDefinition sack = registry.sackOf(itemId);
-        if (sack == null || !sack.usableBy(player)) {
+        if (sack == null || !sack.usableBy(player) || !picksUp(player, sack, itemId)) {
             return false;
         }
         SackKey key = keyFor(player);

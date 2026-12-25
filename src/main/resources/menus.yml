@@ -13,6 +13,7 @@ main:
       - "&7Size: &e{tier}"
       - "&7Stored: &e{stored} &7items"
       - "&7Holds &e{capacity} &7of each item"
+      - "&7Auto-pickup: {pickup}"
       - ""
       - "&eClick to open"
     locked-lore:
@@ -58,6 +59,10 @@ main:
     name: "&6Sell sacks now"
     lore: ["&7Sells everything in your sacks", "&7to the Bazaar's buy orders.", "", "&eClick to sell"]
 
+# the {pickup} word in sack and item lore
+pickup-word-on: "&aON"
+pickup-word-off: "&cOFF"
+
 # shown as the size of a sack that isn't unlocked
 locked-tier: "&cLocked"
 
@@ -71,8 +76,11 @@ sack:
     lore:
       - "&7Stored: &e{amount}&7/&e{capacity}"
       - ""
+      - "&7Auto-pickup: {pickup}"
+      - ""
       - "&eLeft-click: take a stack"
       - "&eRight-click: fill your inventory"
+      - "&eDrop key (Q): auto-pickup on/off"
   upgrade:
     slot: 49
     material: chest
@@ -101,6 +109,16 @@ sack:
     slot: 45
     material: arrow
     name: "&7Back to sacks"
+  pickup-on:
+    slot: 53
+    material: hopper
+    name: "&aAuto-pickup for this sack: ON"
+    lore: ["&7Picked-up {sack} &7items go into it.", "", "&eClick to turn off"]
+  pickup-off:
+    slot: 53
+    material: hopper
+    name: "&cAuto-pickup for this sack: OFF"
+    lore: ["&7Picked-up {sack} &7items stay in", "&7your inventory.", "", "&eClick to turn on"]
   insert:
     slot: 47
     material: chest_minecart

@@ -114,6 +114,7 @@ public final class SackMenu {
                 Math.min(sacks.size(), (page + 1) * perPage))) {
             int tier = state.tier(sack);
             Map<String, String> values = Map.of(
+                    "pickup", onOff(service.pickupEnabled(player) && service.sackPickup(player, sack.id())),
                     "sack", sack.display(),
                     "tier", tier == 0 ? text("locked-tier") : sack.tiers().get(tier - 1).display(),
                     "stored", String.format("%,d", state.total(sack)),
@@ -175,6 +176,7 @@ public final class SackMenu {
             }
             long amount = state.amount(itemId);
             decorate(icon, cfg.getString("item.name", "{item}"), cfg.getStringList("item.lore"), Map.of(
+                    "pickup", onOff(service.itemPickup(player, itemId)),
                     "item", matcher.displayName(itemId),
                     "amount", String.format("%,d", amount),
                     "capacity", String.format("%,d", capacity)));
@@ -209,6 +211,8 @@ public final class SackMenu {
             button(inv, holder, cfg, "next-page", new SackHolder.Page(page + 1), Map.of());
         }
         button(inv, holder, cfg, "back", new SackHolder.Back(), Map.of());
+        button(inv, holder, cfg, service.sackPickup(player, sackId) ? "pickup-on" : "pickup-off",
+                new SackHolder.ToggleSackPickup(sackId), Map.of("sack", sack.display()));
         button(inv, holder, cfg, "insert", new SackHolder.Insert(sackId), Map.of("sack", sack.display()));
         if (bazaar.available()) {
             button(inv, holder, cfg, "sell", new SackHolder.Sell(sackId), Map.of("sack", sack.display()));
@@ -299,6 +303,10 @@ public final class SackMenu {
         }
         meta.lore(lines);
         item.setItemMeta(meta);
+    }
+
+    private String onOff(boolean on) {
+        return text(on ? "pickup-word-on" : "pickup-word-off");
     }
 
     private String text(String key) {

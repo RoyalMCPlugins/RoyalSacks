@@ -78,6 +78,7 @@ public final class SackStorage {
         try {
             SackStorage storage = new SackStorage(dataSource);
             storage.migrate();
+            storage.addedTables();
             return storage;
         } catch (SQLException | RuntimeException e) {
             dataSource.close();
@@ -349,6 +350,129 @@ public final class SackStorage {
                 st.executeUpdate();
             }
         }
+    }
+
+    /**
+     * Tables added after schema 1. They are only ever added to, so they are created when missing instead of
+     * raising the schema version: an older RoyalSacks still starts on the same database and ignores them.
+     */
+    void addedTables() throws SQLException {
+        String logId = dialect == Dialect.MYSQL ? "id BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY"
+                : "id INTEGER PRIMARY KEY AUTOINCREMENT";
+        try (Connection c = dataSource.getConnection(); Statement st = c.createStatement()) {
+            // a row per sack ("sack:<id>") or item ("item:<id>") the player turned auto-pickup off for
+            st.executeUpdate("CREATE TABLE IF NOT EXISTS sack_pickup_off ("
+                    + "owner VARCHAR(36) NOT NULL, "
+                    + "entry VARCHAR(200) NOT NULL, "
+                    + "PRIMARY KEY (owner, entry))");
+            st.executeUpdate("CREATE TABLE IF NOT EXISTS sack_log ("
+                    + logId + ", "
+                    + "at BIGINT NOT NULL, "
+                    + "owner VARCHAR(36) NOT NULL, "
+                    + "scope VARCHAR(64) NOT NULL, "
+                    + "actor VARCHAR(64) NOT NULL, "
+                    + "action VARCHAR(32) NOT NULL, "
+                    + "item_id VARCHAR(128) NOT NULL, "
+                    + "qty BIGINT NOT NULL)");
+            if (dialect == Dialect.MYSQL) {
+                try {
+                    st.executeUpdate("CREATE INDEX sack_log_owner ON sack_log (owner, at)");
+                } catch (SQLException exists) {
+                    // MySQL has no CREATE INDEX IF NOT EXISTS; a second start finds it there
+                }
+            } else {
+                st.executeUpdate("CREATE INDEX IF NOT EXISTS sack_log_owner ON sack_log (owner, at)");
+            }
+        }
+    }
+
+    /** The sacks ("sack:<id>") and items ("item:<id>") the player turned auto-pickup off for. */
+    public java.util.Set<String> pickupOff(UUID owner) throws SQLException {
+        java.util.Set<String> off = new java.util.HashSet<>();
+        try (Connection c = dataSource.getConnection();
+             PreparedStatement st = c.prepareStatement("SELECT entry FROM sack_pickup_off WHERE owner = ?")) {
+            st.setString(1, owner.toString());
+            try (ResultSet rs = st.executeQuery()) {
+                while (rs.next()) {
+                    off.add(rs.getString(1));
+                }
+            }
+        }
+        return off;
+    }
+
+    public void setPickupOff(UUID owner, String entry, boolean off) throws SQLException {
+        String sql = off
+                ? (dialect == Dialect.MYSQL ? "INSERT IGNORE" : "INSERT OR IGNORE") + " INTO sack_pickup_off (owner, entry) VALUES (?, ?)"
+                : "DELETE FROM sack_pickup_off WHERE owner = ? AND entry = ?";
+        try (Connection c = dataSource.getConnection(); PreparedStatement st = c.prepareStatement(sql)) {
+            st.setString(1, owner.toString());
+            st.setString(2, entry);
+            st.executeUpdate();
+        }
+    }
+
+    /** One line of the change log, for support questions. */
+    public record LogLine(long at, String scope, String actor, String action, String itemId, long qty) {
+    }
+
+    public void log(UUID owner, String scope, String actor, String action, String itemId, long qty) throws SQLException {
+        try (Connection c = dataSource.getConnection(); PreparedStatement st = c.prepareStatement(
+                "INSERT INTO sack_log (at, owner, scope, actor, action, item_id, qty) VALUES (?, ?, ?, ?, ?, ?, ?)")) {
+            st.setLong(1, System.currentTimeMillis());
+            st.setString(2, owner.toString());
+            st.setString(3, scope);
+            st.setString(4, actor.length() > 64 ? actor.substring(0, 64) : actor);
+            st.setString(5, action);
+            st.setString(6, itemId);
+            st.setLong(7, qty);
+            st.executeUpdate();
+        }
+    }
+
+    /** The owner's newest log lines first, {@code limit} of them after skipping {@code offset}. */
+    public List<LogLine> logOf(UUID owner, int offset, int limit) throws SQLException {
+        List<LogLine> lines = new java.util.ArrayList<>();
+        try (Connection c = dataSource.getConnection(); PreparedStatement st = c.prepareStatement(
+                "SELECT at, scope, actor, action, item_id, qty FROM sack_log WHERE owner = ? "
+                        + "ORDER BY at DESC, id DESC LIMIT ? OFFSET ?")) {
+            st.setString(1, owner.toString());
+            st.setInt(2, limit);
+            st.setInt(3, offset);
+            try (ResultSet rs = st.executeQuery()) {
+                while (rs.next()) {
+                    lines.add(new LogLine(rs.getLong(1), rs.getString(2), rs.getString(3), rs.getString(4),
+                            rs.getString(5), rs.getLong(6)));
+                }
+            }
+        }
+        return lines;
+    }
+
+    /** Deletes log lines older than {@code before} (epoch millis). Returns how many. */
+    public int pruneLog(long before) throws SQLException {
+        try (Connection c = dataSource.getConnection();
+             PreparedStatement st = c.prepareStatement("DELETE FROM sack_log WHERE at < ?")) {
+            st.setLong(1, before);
+            return st.executeUpdate();
+        }
+    }
+
+    /** The scopes the owner has anything stored or bought in, for looking up an offline player's sacks. */
+    public List<String> scopesOf(UUID owner) throws SQLException {
+        List<String> scopes = new java.util.ArrayList<>();
+        try (Connection c = dataSource.getConnection(); PreparedStatement st = c.prepareStatement(
+                "SELECT scope FROM sack_contents WHERE owner = ? UNION SELECT scope FROM sack_tiers WHERE owner = ?")) {
+            st.setString(1, owner.toString());
+            st.setString(2, owner.toString());
+            try (ResultSet rs = st.executeQuery()) {
+                while (rs.next()) {
+                    scopes.add(rs.getString(1));
+                }
+            }
+        }
+        java.util.Collections.sort(scopes);
+        return scopes;
     }
 
     public boolean pickupEnabled(UUID owner, boolean fallback) throws SQLException {

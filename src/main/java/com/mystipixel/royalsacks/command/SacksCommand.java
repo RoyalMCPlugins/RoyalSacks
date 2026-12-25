@@ -52,9 +52,30 @@ public final class SacksCommand implements TabExecutor {
                     messages.send(sender, "players-only");
                     return true;
                 }
-                boolean on = args.length > 1 ? args[1].equalsIgnoreCase("on") : !service.pickupEnabled(player);
-                service.setPickup(player, on);
-                messages.send(player, on ? "pickup-on" : "pickup-off");
+                // /sacks pickup [on|off], or [sack|item] [on|off] for one sack or item
+                String what = args.length > 1 && !isOnOff(args[1]) ? args[1] : null;
+                String state = args.length > (what == null ? 1 : 2) ? args[what == null ? 1 : 2] : null;
+                if (what == null) {
+                    boolean on = state != null ? state.equalsIgnoreCase("on") : !service.pickupEnabled(player);
+                    service.setPickup(player, on);
+                    messages.send(player, on ? "pickup-on" : "pickup-off");
+                    return true;
+                }
+                SackDefinition sack = service.registry().get(what.toLowerCase(Locale.ROOT));
+                String item = SackRegistry.normalize(what);
+                if (sack != null) {
+                    boolean on = state != null ? state.equalsIgnoreCase("on") : !service.sackPickup(player, sack.id());
+                    service.setSackPickup(player, sack.id(), on);
+                    messages.send(player, on ? "pickup-sack-on" : "pickup-sack-off", Map.of("sack", sack.display()));
+                } else if (service.registry().sackOf(item) != null) {
+                    boolean on = state != null ? state.equalsIgnoreCase("on") : !service.itemPickup(player, item);
+                    service.setItemPickup(player, item, on);
+                    messages.send(player, on ? "pickup-item-on" : "pickup-item-off",
+                            Map.of("item", service.matcher().displayName(item)));
+                } else {
+                    messages.sendPlain(sender, "usage", Map.of("label", label));
+                }
+                menu.refresh(player);
             }
             case "reload" -> {
                 if (!sender.hasPermission("royalsacks.admin")) {
@@ -155,6 +176,10 @@ public final class SacksCommand implements TabExecutor {
         }
     }
 
+    private static boolean isOnOff(String arg) {
+        return arg.equalsIgnoreCase("on") || arg.equalsIgnoreCase("off");
+    }
+
     @Override
     public List<String> onTabComplete(CommandSender sender, Command command, String label, String[] args) {
         List<String> options = new ArrayList<>();
@@ -170,6 +195,10 @@ public final class SacksCommand implements TabExecutor {
         } else if (args.length == 2 && (args[0].equalsIgnoreCase("insert") || args[0].equalsIgnoreCase("sell"))) {
             plugin.service().registry().all().forEach(s -> options.add(s.id()));
         } else if (args.length == 2 && args[0].equalsIgnoreCase("pickup")) {
+            options.addAll(List.of("on", "off"));
+            plugin.service().registry().all().forEach(s -> options.add(s.id()));
+            options.addAll(plugin.service().registry().items());
+        } else if (args.length == 3 && args[0].equalsIgnoreCase("pickup") && !isOnOff(args[1])) {
             options.addAll(List.of("on", "off"));
         } else if (admin && args.length == 2 && args[0].equalsIgnoreCase("admin")) {
             options.addAll(List.of("give", "take", "view"));

@@ -18,7 +18,9 @@ import java.util.function.Consumer;
  */
 public final class UpgradeNotes {
 
-    private static final List<String> BUTTONS = List.of("insert", "sell");
+    private static final java.util.Map<String, List<String>> BUTTONS = java.util.Map.of(
+            "main", List.of("insert", "sell", "previous-page", "next-page"),
+            "sack", List.of("insert", "sell", "pickup-on", "pickup-off"));
 
     private UpgradeNotes() {
     }
@@ -44,7 +46,7 @@ public final class UpgradeNotes {
         List<String> missing = new ArrayList<>();
         for (String menu : List.of("main", "sack")) {
             ConfigurationSection own = server.getConfigurationSection(menu);
-            for (String button : BUTTONS) {
+            for (String button : BUTTONS.get(menu)) {
                 String path = menu + "." + button;
                 // isSet ignores the jar's defaults, so this sees only what the server's file says
                 if (bundled.isConfigurationSection(path) && (own == null || !own.isSet(button))) {
