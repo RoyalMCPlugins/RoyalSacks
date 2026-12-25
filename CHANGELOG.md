@@ -1,3 +1,30 @@
+## 2026.52.1 - 2026-12-25
+
+### Before you update
+- Back up `plugins/RoyalSacks/` and your database. The update only adds new tables, so you can go back to 2026.52.0 if you need to.
+- New settings are added to your `config.yml` with their comments, after a backup.
+- Paying for sack upgrades from sacks is on for new installs, but stays off on existing servers. To turn it on, add `pay-from-sacks: true` under `upgrades:` by hand.
+- `menus.yml` and your sack files are not changed. The log lists what is missing. To get the new pickup button in the sack menu, add the `pickup-on` and `pickup-off` buttons under `sack:` in `menus.yml` by hand.
+
+### Features
+- Players can turn auto-pickup on or off for one sack or one item. Use the button in the menu, the drop key on an item, or `/sacks pickup <sack|item> [on|off]`.
+- The main menu has pages when there are more than 14 sacks.
+- Upgrade costs can be paid with items from sacks (`upgrades.pay-from-sacks`). See above for existing servers.
+- Sacks can turn items into their compact form, for example ingots into blocks. Add a `compact:` rule with `into` and `amount` to a sack file. No sack has one by default. Players switch it with `/sacks compact <item> [on|off]`.
+- `pickup.catch-given-items` also puts items into sacks that other plugins give straight into the inventory. Off by default. A change needs a restart.
+- Admin commands work for offline players: `/sacks admin view`, `give`, `take` and `reset`. You can add a profile at the end.
+- `/sacks admin log <player> [page]` shows withdrawals, upgrades, sales and admin changes of a player's sacks. Entries are kept for 30 days (`log.keep-days`).
+- RoyalBazaar 2026.52.3 can sell from sacks with Sell All. Turn it on in RoyalBazaar with `trading.sell-all.include-sacks`.
+
+### Fixes
+- Items and coins stay correct after a crash or a server stop.
+- Placeholders work in TAB and scoreboard plugins that ask for them in the background.
+- Normal items that got their RoyalItems look under older RoyalItems settings now go into sacks.
+- One server that hangs no longer holds up the other servers on the same MySQL database for long.
+
+### Not tested
+- MariaDB.
+
 ## 2026.52.0 - 2026-12-24
 
 ### Before you update
