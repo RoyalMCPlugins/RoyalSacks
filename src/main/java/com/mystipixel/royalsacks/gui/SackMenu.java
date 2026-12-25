@@ -51,6 +51,11 @@ public final class SackMenu {
 
     /** Opens the overview once the player's sacks are read. */
     public void openMain(Player player) {
+        openMain(player, 0);
+    }
+
+    /** Opens a page of the overview once the player's sacks are read. */
+    public void openMain(Player player, int page) {
         SackKey key = service.keyFor(player);
         if (key == null) {
             messages.send(player, "no-profile");
@@ -63,7 +68,7 @@ public final class SackMenu {
             if (error != null) {
                 messages.send(player, "failed");
             } else if (key.equals(service.keyFor(player))) {
-                showMain(player, key, state);
+                showMain(player, key, state, page);
             }
         });
     }
@@ -88,22 +93,25 @@ public final class SackMenu {
             return;
         }
         if (holder.sackId() == null) {
-            showMain(player, holder.key(), state);
+            showMain(player, holder.key(), state, holder.page());
         } else {
             showSack(player, holder.key(), state, holder.sackId(), holder.page());
         }
     }
 
-    private void showMain(Player player, SackKey key, SackState state) {
+    private void showMain(Player player, SackKey key, SackState state, int page) {
         ConfigurationSection cfg = section("main");
-        SackHolder holder = new SackHolder(key, null, 0);
+        int rows = Math.max(1, Math.min(6, cfg.getInt("rows", 6)));
+        List<Integer> slots = inside(cfg.getIntegerList("sack-slots"), rows * 9);
+        int perPage = Math.max(1, slots.size());
+        List<SackDefinition> sacks = new ArrayList<>(service.registry().all());
+        int pages = Math.max(1, (sacks.size() + perPage - 1) / perPage);
+        page = Math.max(0, Math.min(page, pages - 1));
+        SackHolder holder = new SackHolder(key, null, page);
         Inventory inv = create(holder, cfg, Map.of());
-        List<Integer> slots = inside(cfg.getIntegerList("sack-slots"), inv.getSize());
         int i = 0;
-        for (SackDefinition sack : service.registry().all()) {
-            if (i >= slots.size()) {
-                break;
-            }
+        for (SackDefinition sack : sacks.subList(Math.min(sacks.size(), page * perPage),
+                Math.min(sacks.size(), (page + 1) * perPage))) {
             int tier = state.tier(sack);
             Map<String, String> values = Map.of(
                     "sack", sack.display(),
@@ -118,6 +126,13 @@ public final class SackMenu {
             inv.setItem(slot, icon);
             holder.bind(slot, new SackHolder.Open(sack.id()));
         }
+        // menus.yml from before paging has no arrows: the jar's are used then, unless a sack sits in that slot
+        if (page > 0) {
+            pageButton(inv, holder, cfg, "previous-page", new SackHolder.Page(page - 1), slots);
+        }
+        if (page < pages - 1) {
+            pageButton(inv, holder, cfg, "next-page", new SackHolder.Page(page + 1), slots);
+        }
         boolean on = service.pickupEnabled(player);
         button(inv, holder, cfg, on ? "pickup-on" : "pickup-off", new SackHolder.TogglePickup(), Map.of());
         button(inv, holder, cfg, "close", new SackHolder.Close(), Map.of());
@@ -131,12 +146,12 @@ public final class SackMenu {
     private void showSack(Player player, SackKey key, SackState state, String sackId, int page) {
         SackDefinition sack = service.registry().get(sackId);
         if (sack == null) {
-            showMain(player, key, state);
+            showMain(player, key, state, 0);
             return;
         }
         if (!sack.usableBy(player)) {
             messages.send(player, "sack-locked", Map.of("sack", sack.display()));
-            showMain(player, key, state);
+            showMain(player, key, state, 0);
             return;
         }
         ConfigurationSection cfg = section("sack");
@@ -224,6 +239,21 @@ public final class SackMenu {
         return inv;
     }
 
+    private void pageButton(Inventory inv, SackHolder holder, ConfigurationSection cfg, String name,
+                            SackHolder.Action action, List<Integer> taken) {
+        ConfigurationSection b = cfg.getConfigurationSection(name);
+        if ((b == null || !b.isSet("slot")) && cfg.getDefaultSection() != null) {
+            ConfigurationSection shipped = cfg.getDefaultSection().getConfigurationSection(name);
+            if (shipped != null && taken.contains(shipped.getInt("slot", -1))) {
+                return;
+            }
+            b = shipped;
+        }
+        if (b != null) {
+            place(inv, holder, b, action, Map.of());
+        }
+    }
+
     // a button is skipped when its slot is negative or outside the menu
     private void button(Inventory inv, SackHolder holder, ConfigurationSection cfg, String name,
                         SackHolder.Action action, Map<String, String> values) {
@@ -231,6 +261,11 @@ public final class SackMenu {
         if (b == null) {
             return;
         }
+        place(inv, holder, b, action, values);
+    }
+
+    private void place(Inventory inv, SackHolder holder, ConfigurationSection b, SackHolder.Action action,
+                       Map<String, String> values) {
         int slot = b.getInt("slot", -1);
         if (slot < 0 || slot >= inv.getSize()) {
             return;

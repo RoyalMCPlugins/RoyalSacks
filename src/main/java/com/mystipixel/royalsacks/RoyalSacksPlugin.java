@@ -136,6 +136,11 @@ public final class RoyalSacksPlugin extends JavaPlugin {
         upgradeNotes();
     }
 
+    // a value from the server's own config.yml, or fallback when it doesn't say (the jar's defaults don't count)
+    private boolean setting(String path, boolean fallback) {
+        return getConfig().isSet(path) ? getConfig().getBoolean(path) : fallback;
+    }
+
     private void upgradeNotes() {
         List<YamlConfiguration> bundled = new ArrayList<>();
         for (String sack : BUNDLED_SACKS) {
@@ -224,7 +229,9 @@ public final class RoyalSacksPlugin extends JavaPlugin {
         SackService.Settings settings = new SackService.Settings(
                 pickup == null || pickup.getBoolean("enabled-by-default", true),
                 pickup == null || pickup.getBoolean("action-bar", true),
-                Math.max(1, pickup == null ? 60 : pickup.getLong("full-warning-seconds", 60)) * 1000L);
+                Math.max(1, pickup == null ? 60 : pickup.getLong("full-warning-seconds", 60)) * 1000L,
+                // new options keep the old behaviour on servers whose config.yml predates them
+                setting("upgrades.pay-from-sacks", false));
         if (flushTask != null) {
             flushTask.cancel();
             service.flush();

@@ -42,6 +42,15 @@ main:
     material: chest_minecart
     name: "&aPut inventory into sacks"
     lore: ["&7Moves everything a sack holds", "&7from your inventory into it.", "", "&eClick to move"]
+  # shown when there are more sacks than sack-slots
+  previous-page:
+    slot: 27
+    material: arrow
+    name: "&7Previous page"
+  next-page:
+    slot: 35
+    material: arrow
+    name: "&7Next page"
   # shown only when RoyalBazaar is installed
   sell:
     slot: 34

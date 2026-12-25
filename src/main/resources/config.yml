@@ -31,3 +31,8 @@ pickup:
   action-bar: true
   # How often the "sack is full" message may repeat for the same sack, in seconds.
   full-warning-seconds: 60
+
+upgrades:
+  # Item costs of a sack upgrade may also be paid from items stored in the player's sacks (the inventory pays
+  # first). Leave it out or set false to take them from the inventory only.
+  pay-from-sacks: true

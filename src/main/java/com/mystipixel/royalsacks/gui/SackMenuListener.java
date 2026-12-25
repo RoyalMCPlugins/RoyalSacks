@@ -78,7 +78,13 @@ public final class SackMenuListener implements Listener {
                 service.withdraw(player, take.itemId(), mode, () -> menu.refresh(player));
             }
             case SackHolder.Upgrade upgrade -> service.upgrade(player, upgrade.sackId(), () -> menu.refresh(player));
-            case SackHolder.Page page -> menu.openSack(player, holder.sackId(), page.page());
+            case SackHolder.Page page -> {
+                if (holder.sackId() == null) {
+                    menu.openMain(player, page.page());
+                } else {
+                    menu.openSack(player, holder.sackId(), page.page());
+                }
+            }
             case SackHolder.Back back -> menu.openMain(player);
             case SackHolder.TogglePickup toggle -> {
                 service.setPickup(player, !service.pickupEnabled(player));

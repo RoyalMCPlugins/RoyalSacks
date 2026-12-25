@@ -56,7 +56,12 @@ public final class SackService {
     private static final long LOAD_RETRY_MILLIS = 5000;
     private static final long SALE_TIMEOUT_SECONDS = 60;
 
-    public record Settings(boolean pickupByDefault, boolean notifyActionBar, long fullWarnMillis) {
+    /** payFromSacks: upgrade item costs may come out of the player's sacks as well as their inventory. */
+    public record Settings(boolean pickupByDefault, boolean notifyActionBar, long fullWarnMillis, boolean payFromSacks) {
+
+        public Settings(boolean pickupByDefault, boolean notifyActionBar, long fullWarnMillis) {
+            this(pickupByDefault, notifyActionBar, fullWarnMillis, false);
+        }
     }
 
     private final DbExecutor db;
@@ -602,8 +607,10 @@ public final class SackService {
             messages.send(player, "need-coins", Map.of("cost", vault.format(next.coins())));
             return;
         }
+        boolean fromSacks = settings.payFromSacks();
         for (SackDefinition.ItemCost cost : next.items()) {
-            if (matcher.count(player, cost.itemId()) < cost.amount()) {
+            long have = matcher.count(player, cost.itemId()) + (fromSacks ? Math.max(0, state.amount(cost.itemId())) : 0);
+            if (have < cost.amount()) {
                 messages.send(player, "need-items", Map.of("amount", String.valueOf(cost.amount()),
                         "item", matcher.displayName(cost.itemId())));
                 return;
@@ -614,9 +621,19 @@ public final class SackService {
             messages.send(player, "busy");
             return;
         }
+        // the inventory pays first; the rest comes out of the sacks in the upgrade's own transaction
         List<ItemStack> taken = new ArrayList<>();
+        Map<String, Long> fromSack = new LinkedHashMap<>();
         for (SackDefinition.ItemCost cost : next.items()) {
-            taken.addAll(matcher.take(player, cost.itemId(), cost.amount()));
+            int inInventory = Math.min(cost.amount(), matcher.count(player, cost.itemId()));
+            taken.addAll(matcher.take(player, cost.itemId(), inInventory));
+            if (cost.amount() > inInventory) {
+                fromSack.put(cost.itemId(), (long) (cost.amount() - inInventory));
+            }
+        }
+        if (!fromSack.isEmpty()) {
+            // the database must hold what the state shows before it is taken from
+            write(pending.drain(key));
         }
         // the economy the coins came from, so a refund goes back there
         Economy paidWith = next.coins() > 0 ? vault.take(player, next.coins()) : null;
@@ -631,8 +648,10 @@ public final class SackService {
         }
         int target = current + 1;
         String upgrade = "upgrade " + sackId + " to " + target + " for " + key;
-        String owed = (paidWith != null ? next.coins() + " coins" : "no coins") + (taken.isEmpty() ? "" : " and " + taken);
-        track(db.submit(upgrade, () -> storage.upgrade(key.owner(), key.scope(), sackId, stored, target)),
+        String owed = (paidWith != null ? next.coins() + " coins" : "no coins") + (taken.isEmpty() ? "" : " and " + taken)
+                + (fromSack.isEmpty() ? "" : ", from the sack " + fromSack);
+        Map<String, Long> sackCost = Map.copyOf(fromSack);
+        track(db.submit(upgrade, () -> storage.upgrade(key.owner(), key.scope(), sackId, stored, target, sackCost)),
                 () -> {
                     Integer found = storage.load(key.owner(), key.scope()).tiers().get(sackId);
                     int tier = found == null ? 0 : found;
@@ -645,6 +664,7 @@ public final class SackService {
                 SackState now = states.get(key);
                 if (now != null) {
                     now.setTier(sackId, target);
+                    sackCost.forEach((itemId, qty) -> now.add(itemId, -qty));
                 }
                 messages.send(player, "upgraded", Map.of("sack", sack.display(),
                         "tier", next.display(), "capacity", String.format("%,d", next.capacity())));

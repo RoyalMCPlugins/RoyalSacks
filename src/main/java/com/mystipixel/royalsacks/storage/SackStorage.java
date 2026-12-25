@@ -196,8 +196,50 @@ public final class SackStorage {
      * so a tier is never paid for twice.
      */
     public boolean upgrade(UUID owner, String scope, String sackId, int expected, int tier) throws SQLException {
+        return upgrade(owner, scope, sackId, expected, tier, Map.of());
+    }
+
+    /**
+     * As {@link #upgrade(UUID, String, String, int, int)}, also taking {@code fromSacks} (item id to amount) out of
+     * the same owner's sacks in the same transaction: nothing changes unless all of it is there.
+     */
+    public boolean upgrade(UUID owner, String scope, String sackId, int expected, int tier,
+                           Map<String, Long> fromSacks) throws SQLException {
+        try {
+            return upgradeTx(owner, scope, sackId, expected, tier, fromSacks);
+        } catch (NotEnough e) {
+            return false;
+        }
+    }
+
+    // thrown inside a transaction to undo it when the sack no longer holds an item cost
+    private static final class NotEnough extends RuntimeException {
+        NotEnough() {
+            super(null, null, false, false);
+        }
+    }
+
+    private boolean upgradeTx(UUID owner, String scope, String sackId, int expected, int tier,
+                              Map<String, Long> fromSacks) throws SQLException {
         return db.inTransaction(tx -> {
             Connection c = tx.connection();
+            for (Map.Entry<String, Long> cost : fromSacks.entrySet()) {
+                if (cost.getValue() <= 0) {
+                    continue;
+                }
+                try (PreparedStatement st = c.prepareStatement("UPDATE sack_contents SET qty = qty - ? "
+                        + "WHERE owner = ? AND scope = ? AND item_id = ? AND qty >= ?")) {
+                    st.setLong(1, cost.getValue());
+                    st.setString(2, owner.toString());
+                    st.setString(3, scope);
+                    st.setString(4, cost.getKey());
+                    st.setLong(5, cost.getValue());
+                    if (st.executeUpdate() != 1) {
+                        // rolls the whole transaction back
+                        throw new NotEnough();
+                    }
+                }
+            }
             try (PreparedStatement st = c.prepareStatement(tx.dialect().insertIgnore()
                     + " INTO sack_tiers (owner, scope, sack_id, tier) VALUES (?, ?, ?, 0)")) {
                 st.setString(1, owner.toString());
