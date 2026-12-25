@@ -21,14 +21,17 @@ public final class SackRegistry {
 
     private final Map<String, SackDefinition> sacks;
     private final Map<String, SackDefinition> byItem;
+    private final Map<String, SackDefinition.Compact> compact;
 
-    private SackRegistry(Map<String, SackDefinition> sacks, Map<String, SackDefinition> byItem) {
+    private SackRegistry(Map<String, SackDefinition> sacks, Map<String, SackDefinition> byItem,
+                         Map<String, SackDefinition.Compact> compact) {
         this.sacks = Collections.unmodifiableMap(sacks);
         this.byItem = Collections.unmodifiableMap(byItem);
+        this.compact = Collections.unmodifiableMap(compact);
     }
 
     public static SackRegistry empty() {
-        return new SackRegistry(new LinkedHashMap<>(), new LinkedHashMap<>());
+        return new SackRegistry(new LinkedHashMap<>(), new LinkedHashMap<>(), new LinkedHashMap<>());
     }
 
     /** Reads every {@code .yml} in {@code folder}, sorted by file name so menu order is stable. */
@@ -62,11 +65,39 @@ public final class SackRegistry {
                 }
                 kept.add(item);
             }
-            sacks.put(sack.id(), new SackDefinition(sack.id(), sack.display(), sack.icon(), kept, sack.tiers(), sack.permission()));
+            sacks.put(sack.id(), new SackDefinition(sack.id(), sack.display(), sack.icon(), kept, sack.tiers(),
+                    sack.permission(), sack.compact()));
         }
         // byItem must point at the stored copies, whose item lists are the deduplicated ones
         byItem.replaceAll((item, sack) -> sacks.get(sack.id()));
-        return new SackRegistry(sacks, byItem);
+        // a rule needs its item in this sack and its result in some sack; a loop (a into b into a) is cut
+        Map<String, SackDefinition.Compact> compact = new LinkedHashMap<>();
+        for (SackDefinition sack : sacks.values()) {
+            sack.compact().forEach((item, rule) -> {
+                if (byItem.get(item) != sack) {
+                    warn.accept("Sack '" + sack.id() + "' compacts " + item + ", which it doesn't hold; ignored.");
+                } else if (byItem.get(rule.into()) == null) {
+                    warn.accept("Sack '" + sack.id() + "' compacts " + item + " into " + rule.into()
+                            + ", which no sack holds; ignored.");
+                } else {
+                    compact.put(item, rule);
+                }
+            });
+        }
+        for (String start : new ArrayList<>(compact.keySet())) {
+            List<String> seen = new ArrayList<>();
+            String at = start;
+            while (at != null && compact.containsKey(at)) {
+                if (seen.contains(at)) {
+                    warn.accept("Compacting " + start + " leads back to " + at + "; the rule for " + start + " is ignored.");
+                    compact.remove(start);
+                    break;
+                }
+                seen.add(at);
+                at = compact.get(at).into();
+            }
+        }
+        return new SackRegistry(sacks, byItem, compact);
     }
 
     static SackDefinition parse(String id, ConfigurationSection yaml, Consumer<String> warn) {
@@ -104,8 +135,23 @@ public final class SackRegistry {
             warn.accept("Sack '" + id + "' has no tiers; skipped.");
             return null;
         }
+        Map<String, SackDefinition.Compact> compact = new LinkedHashMap<>();
+        ConfigurationSection rules = yaml.getConfigurationSection("compact");
+        if (rules != null) {
+            for (String raw : rules.getKeys(false)) {
+                ConfigurationSection rule = rules.getConfigurationSection(raw);
+                String into = rule == null ? "" : normalize(rule.getString("into", ""));
+                int amount = rule == null ? 0 : rule.getInt("amount", 0);
+                if (into.isEmpty() || amount < 2 || into.equals(normalize(raw))) {
+                    warn.accept("Sack '" + id + "' has an unreadable compact rule for '" + raw
+                            + "' (needs into: <item> and amount: 2 or more); ignored.");
+                    continue;
+                }
+                compact.put(normalize(raw), new SackDefinition.Compact(into, amount));
+            }
+        }
         return new SackDefinition(id, yaml.getString("display", id), yaml.getString("icon", items.get(0)), items, tiers,
-                yaml.getString("permission"));
+                yaml.getString("permission"), compact);
     }
 
     // "ecoitems:enchanted_leather 64" -> (ecoitems:enchanted_leather, 64)
@@ -153,6 +199,11 @@ public final class SackRegistry {
     /** The sack that holds {@code itemId}, or null. */
     public SackDefinition sackOf(String itemId) {
         return byItem.get(itemId);
+    }
+
+    /** The compact rule for an item, or null. */
+    public SackDefinition.Compact compactOf(String itemId) {
+        return compact.get(itemId);
     }
 
     public Collection<String> items() {

@@ -373,20 +373,72 @@ public final class SackService {
             loadSoon(key);
             return 0;
         }
-        long room = state.room(sack, itemId);
-        if (room <= 0) {
+        // compacting can free room, so a stack bigger than the room left may still go in whole
+        int accepted = 0;
+        for (int round = 0; round < 4 && accepted < amount; round++) {
+            long room = state.room(sack, itemId);
+            if (room <= 0) {
+                break;
+            }
+            int now = (int) Math.min(room, amount - accepted);
+            state.add(itemId, now);
+            pending.add(key, itemId, now);
+            accepted += now;
+            if (compact(player, key, state, itemId) == 0) {
+                break;
+            }
+        }
+        if (accepted == 0) {
             if (notify) {
                 warnFull(player, sack, state);
             }
             return 0;
         }
-        int accepted = (int) Math.min(room, amount);
-        state.add(itemId, accepted);
-        pending.add(key, itemId, accepted);
         if (notify) {
             picked.merge(player.getUniqueId(), (long) accepted, Long::sum);
         }
         return accepted;
+    }
+
+    /** Whether the player lets the sack compact this item (on unless they turned it off). */
+    public boolean compactOn(Player player, String itemId) {
+        Set<String> off = pickupOff.get(player.getUniqueId());
+        return off == null || !off.contains("compact:" + itemId);
+    }
+
+    public void setCompact(Player player, String itemId, boolean on) {
+        setPickupChoice(player, "compact:" + itemId, on);
+    }
+
+    // turns full sets of an item into what its rule makes (and those on along a chain), as far as there is room
+    // for the result; both changes go into the same pending write, so they reach the database together.
+    // Returns how many of itemId were used up.
+    int compact(Player player, SackKey key, SackState state, String itemId) {
+        long used = 0;
+        String from = itemId;
+        for (int step = 0; step < 4 && from != null; step++) {
+            SackDefinition.Compact rule = registry.compactOf(from);
+            if (rule == null || !compactOn(player, from) || !matcher.known(rule.into())) {
+                break;
+            }
+            SackDefinition target = registry.sackOf(rule.into());
+            if (target == null || !target.usableBy(player)) {
+                break;
+            }
+            long sets = Math.min(state.amount(from) / rule.amount(), state.room(target, rule.into()));
+            if (sets <= 0) {
+                break;
+            }
+            state.add(from, -sets * rule.amount());
+            pending.add(key, from, -sets * rule.amount());
+            state.add(rule.into(), sets);
+            pending.add(key, rule.into(), sets);
+            if (step == 0) {
+                used = sets * rule.amount();
+            }
+            from = rule.into();
+        }
+        return (int) Math.min(Integer.MAX_VALUE, used);
     }
 
     private void warnFull(Player player, SackDefinition sack, SackState state) {

@@ -82,6 +82,20 @@ public final class SacksCommand implements TabExecutor {
                 }
                 menu.refresh(player);
             }
+            case "compact" -> {
+                if (!(sender instanceof Player player)) {
+                    messages.send(sender, "players-only");
+                    return true;
+                }
+                String item = args.length > 1 ? SackRegistry.normalize(args[1]) : "";
+                if (service.registry().compactOf(item) == null) {
+                    messages.send(player, "compact-none");
+                    return true;
+                }
+                boolean on = args.length > 2 ? args[2].equalsIgnoreCase("on") : !service.compactOn(player, item);
+                service.setCompact(player, item, on);
+                messages.send(player, on ? "compact-on" : "compact-off", Map.of("item", service.matcher().displayName(item)));
+            }
             case "reload" -> {
                 if (!sender.hasPermission("royalsacks.admin")) {
                     messages.send(sender, "no-permission");
@@ -320,6 +334,7 @@ public final class SacksCommand implements TabExecutor {
             options.add("pickup");
             options.add("insert");
             options.add("sell");
+            options.add("compact");
             if (admin) {
                 options.add("reload");
                 options.add("admin");
@@ -330,7 +345,11 @@ public final class SacksCommand implements TabExecutor {
             options.addAll(List.of("on", "off"));
             plugin.service().registry().all().forEach(s -> options.add(s.id()));
             options.addAll(plugin.service().registry().items());
-        } else if (args.length == 3 && args[0].equalsIgnoreCase("pickup") && !isOnOff(args[1])) {
+        } else if (args.length == 2 && args[0].equalsIgnoreCase("compact")) {
+            plugin.service().registry().items().stream()
+                    .filter(item -> plugin.service().registry().compactOf(item) != null).forEach(options::add);
+        } else if (args.length == 3 && (args[0].equalsIgnoreCase("compact")
+                || (args[0].equalsIgnoreCase("pickup") && !isOnOff(args[1])))) {
             options.addAll(List.of("on", "off"));
         } else if (admin && args.length == 2 && args[0].equalsIgnoreCase("admin")) {
             options.addAll(List.of("give", "take", "view", "reset", "log"));
