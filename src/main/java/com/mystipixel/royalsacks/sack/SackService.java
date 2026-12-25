@@ -806,6 +806,10 @@ public final class SackService {
                     now.setTier(sackId, target);
                     sackCost.forEach((itemId, qty) -> now.add(itemId, -qty));
                 }
+                if (!taken.isEmpty()) {
+                    // the items left the inventory for good now: saved, so a crash doesn't restore them
+                    skyblock.save(id);
+                }
                 log(key, player.getName(), "upgrade", sackId, target);
                 sackCost.forEach((itemId, qty) -> log(key, player.getName(), "upgrade-paid", itemId, qty));
                 messages.send(player, "upgraded", Map.of("sack", sack.display(),
