@@ -462,11 +462,18 @@ public final class SackService {
                         return;
                     }
                     SackState now = states.get(key);
-                    if (now != null) {
-                        for (SackStorage.Conversion c : done) {
-                            now.add(c.into(), -c.intoQty());
-                            now.add(c.from(), c.fromQty());
-                        }
+                    if (now == null) {
+                        return;
+                    }
+                    for (SackStorage.Conversion c : done) {
+                        now.add(c.into(), -c.intoQty());
+                        now.add(c.from(), c.fromQty());
+                    }
+                    // a take that landed while the items were set aside couldn't come off in full (an amount
+                    // never goes below zero), so the sack is read again to show what it really holds
+                    Player online = Bukkit.getPlayer(key.owner());
+                    if (online != null && key.equals(keyFor(online)) && !closing) {
+                        load(key);
                     }
                 }, db.mainThread());
         return (int) Math.min(Integer.MAX_VALUE, used);
@@ -743,8 +750,9 @@ public final class SackService {
         for (SackDefinition.ItemCost cost : next.items()) {
             long have = matcher.count(player, cost.itemId()) + (fromSacks ? Math.max(0, state.amount(cost.itemId())) : 0);
             if (have < cost.amount()) {
-                messages.send(player, "need-items", Map.of("amount", String.valueOf(cost.amount()),
-                        "item", matcher.displayName(cost.itemId())));
+                messages.send(player, fromSacks ? "need-items-sack" : "need-items", Map.of(
+                        "amount", String.valueOf(cost.amount()), "item", matcher.displayName(cost.itemId()),
+                        "have", String.format("%,d", have)));
                 return;
             }
         }
@@ -802,6 +810,11 @@ public final class SackService {
                 sackCost.forEach((itemId, qty) -> log(key, player.getName(), "upgrade-paid", itemId, qty));
                 messages.send(player, "upgraded", Map.of("sack", sack.display(),
                         "tier", next.display(), "capacity", String.format("%,d", next.capacity())));
+                if (!sackCost.isEmpty()) {
+                    List<String> parts = new ArrayList<>();
+                    sackCost.forEach((itemId, qty) -> parts.add(qty + "x " + matcher.displayName(itemId)));
+                    messages.send(player, "upgrade-from-sack", Map.of("items", String.join(", ", parts)));
+                }
                 refresh.run();
                 return;
             }
