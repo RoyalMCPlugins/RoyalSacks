@@ -150,4 +150,59 @@ class SackStorageTest {
         assertTrue(storage.load(owner, "gone").tiers().isEmpty());
         assertEquals(1L, storage.load(owner, "kept").contents().get("wheat"));
     }
+
+    @Test
+    void anUpgradePaidFromTheSackTakesTheItemsOrNothing() throws Exception {
+        storage.apply(List.of(new SackStorage.Delta(owner, "s", "diamond", 5)));
+        assertFalse(storage.upgrade(owner, "s", "mining", 0, 1, java.util.Map.of("diamond", 6L)));
+        assertEquals(5L, storage.load(owner, "s").contents().get("diamond"), "nothing taken when short");
+        assertTrue(storage.load(owner, "s").tiers().isEmpty() || storage.load(owner, "s").tiers().get("mining") == 0,
+                "and no size bought");
+        assertTrue(storage.upgrade(owner, "s", "mining", 0, 1, java.util.Map.of("diamond", 3L)));
+        assertEquals(2L, storage.load(owner, "s").contents().get("diamond"));
+        assertEquals(1, storage.load(owner, "s").tiers().get("mining"));
+        assertFalse(storage.upgrade(owner, "s", "mining", 0, 1, java.util.Map.of("diamond", 1L)),
+                "a size bought elsewhere refuses, and the items stay");
+        assertEquals(2L, storage.load(owner, "s").contents().get("diamond"));
+    }
+
+    @Test
+    void clearEmptiesOnlyTheGivenItems() throws Exception {
+        storage.apply(List.of(new SackStorage.Delta(owner, "s", "wheat", 7),
+                new SackStorage.Delta(owner, "s", "carrot", 2), new SackStorage.Delta(owner, "t", "wheat", 1)));
+        assertEquals(java.util.Map.of("wheat", 7L), storage.clear(owner, "s", List.of("wheat", "potato")));
+        assertEquals(java.util.Map.of("carrot", 2L), storage.load(owner, "s").contents());
+        assertEquals(1L, storage.load(owner, "t").contents().get("wheat"), "other scopes stay");
+    }
+
+    @Test
+    void pickupChoicesLogAndScopesAreKept() throws Exception {
+        storage.setPickupOff(owner, "sack:mining", true);
+        storage.setPickupOff(owner, "sack:mining", true);
+        storage.setPickupOff(owner, "item:wheat", true);
+        storage.setPickupOff(owner, "item:wheat", false);
+        assertEquals(java.util.Set.of("sack:mining"), storage.pickupOff(owner));
+
+        storage.log(owner, "s", "Admin", "admin-give", "wheat", 5);
+        storage.log(owner, "s", "P", "withdraw", "wheat", 2);
+        List<SackStorage.LogLine> lines = storage.logOf(owner, 0, 10);
+        assertEquals(2, lines.size());
+        assertEquals("withdraw", lines.get(0).action(), "newest first");
+        assertEquals(1, storage.logOf(owner, 1, 10).size());
+        assertEquals(2, storage.pruneLog(System.currentTimeMillis() + 1));
+        assertTrue(storage.logOf(owner, 0, 10).isEmpty());
+
+        storage.apply(List.of(new SackStorage.Delta(owner, "b", "wheat", 1)));
+        storage.upgrade(owner, "a", "mining", 0, 1);
+        assertEquals(List.of("a", "b"), storage.scopesOf(owner));
+    }
+
+    @Test
+    void addedTablesCanBeCreatedAgain() throws Exception {
+        storage.addedTables();
+        storage.close();
+        storage = SackStorage.sqlite(new File(dir.toFile(), "sacks.db"));
+        storage.setPickupOff(owner, "sack:x", true);
+        assertEquals(java.util.Set.of("sack:x"), storage.pickupOff(owner));
+    }
 }

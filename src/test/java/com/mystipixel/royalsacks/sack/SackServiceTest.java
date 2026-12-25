@@ -473,4 +473,126 @@ class SackServiceTest {
         service.flush();
         verify(skyblock).save(player.getUniqueId());
     }
+
+    @Test
+    void anUpgradeTakesWhatTheInventoryLacksFromTheSack() throws Exception {
+        SackDefinition mining = new SackDefinition("mining", "Mining", "diamond", List.of("diamond"),
+                List.of(new SackDefinition.Tier("Small", 100, 0, List.of(new SackDefinition.ItemCost("diamond", 3)))));
+        when(registry.get("mining")).thenReturn(mining);
+        when(registry.sackOf("diamond")).thenReturn(mining);
+        service.configure(registry, matcher, new SackService.Settings(true, false, 60_000, true));
+        UUID id = UUID.randomUUID();
+        Player player = player(id);
+        bukkit.when(() -> Bukkit.getPlayer(id)).thenReturn(player);
+        when(storage.load(id, ScopeResolver.GLOBAL)).thenReturn(new SackStorage.Snapshot(Map.of("diamond", 5L), Map.of()));
+        service.load(new SackKey(id, ScopeResolver.GLOBAL));
+        when(matcher.count(player, "diamond")).thenReturn(1);
+        when(matcher.take(player, "diamond", 1)).thenReturn(List.of(mock(ItemStack.class)));
+        when(storage.upgrade(id, ScopeResolver.GLOBAL, "mining", 0, 1, Map.of("diamond", 2L))).thenReturn(true);
+
+        service.upgrade(player, "mining", () -> { });
+
+        verify(storage).upgrade(id, ScopeResolver.GLOBAL, "mining", 0, 1, Map.of("diamond", 2L));
+        assertEquals(3L, service.state(new SackKey(id, ScopeResolver.GLOBAL)).amount("diamond"));
+        assertEquals(1, service.state(new SackKey(id, ScopeResolver.GLOBAL)).storedTier("mining"));
+    }
+
+    @Test
+    void withoutTheSettingTheSackDoesNotPay() throws Exception {
+        SackDefinition mining = new SackDefinition("mining", "Mining", "diamond", List.of("diamond"),
+                List.of(new SackDefinition.Tier("Small", 100, 0, List.of(new SackDefinition.ItemCost("diamond", 3)))));
+        when(registry.get("mining")).thenReturn(mining);
+        when(registry.sackOf("diamond")).thenReturn(mining);
+        UUID id = UUID.randomUUID();
+        Player player = player(id);
+        bukkit.when(() -> Bukkit.getPlayer(id)).thenReturn(player);
+        when(storage.load(id, ScopeResolver.GLOBAL)).thenReturn(new SackStorage.Snapshot(Map.of("diamond", 5L), Map.of()));
+        service.load(new SackKey(id, ScopeResolver.GLOBAL));
+        when(matcher.count(player, "diamond")).thenReturn(1);
+        when(matcher.displayName("diamond")).thenReturn("Diamond");
+
+        service.upgrade(player, "mining", () -> { });
+
+        verify(storage, never()).upgrade(any(), any(), any(), org.mockito.ArgumentMatchers.anyInt(),
+                org.mockito.ArgumentMatchers.anyInt(), any());
+        verify(matcher, never()).take(any(), any(), org.mockito.ArgumentMatchers.anyInt());
+    }
+
+    @Test
+    void pickupCanBeTurnedOffPerSackAndPerItem() throws Exception {
+        Player player = loaded(0);
+        assertEquals(5, service.pickup(player, "wheat", 5));
+        service.setSackPickup(player, "agronomy", false);
+        assertEquals(0, service.pickup(player, "wheat", 5));
+        service.setSackPickup(player, "agronomy", true);
+        service.setItemPickup(player, "wheat", false);
+        assertEquals(0, service.pickup(player, "wheat", 5));
+        org.junit.jupiter.api.Assertions.assertFalse(service.canTake(player, "wheat"));
+        service.setItemPickup(player, "wheat", true);
+        assertEquals(5, service.pickup(player, "wheat", 5));
+    }
+
+    @Test
+    void fullSetsAreCompactedAsTheyComeIn() throws Exception {
+        SackDefinition mining = new SackDefinition("mining", "Mining", "cobblestone", List.of("cobblestone", "ench"),
+                List.of(new SackDefinition.Tier("Small", 200, 0, List.of())), null,
+                Map.of("cobblestone", new SackDefinition.Compact("ench", 160)));
+        when(registry.sackOf("cobblestone")).thenReturn(mining);
+        when(registry.sackOf("ench")).thenReturn(mining);
+        when(registry.compactOf("cobblestone")).thenReturn(new SackDefinition.Compact("ench", 160));
+        when(matcher.known("ench")).thenReturn(true);
+        UUID id = UUID.randomUUID();
+        Player player = player(id);
+        bukkit.when(() -> Bukkit.getPlayer(id)).thenReturn(player);
+        when(storage.load(id, ScopeResolver.GLOBAL)).thenReturn(new SackStorage.Snapshot(Map.of("cobblestone", 150L), Map.of()));
+        SackKey key = new SackKey(id, ScopeResolver.GLOBAL);
+        service.load(key);
+
+        // 50 fit before the cap of 200; compacting at 160 frees room, so all 64 go in
+        assertEquals(64, service.pickup(player, "cobblestone", 64));
+        assertEquals(54L, service.state(key).amount("cobblestone"));
+        assertEquals(1L, service.state(key).amount("ench"));
+
+        service.flush();
+        long cobble = applied.stream().flatMap(List::stream).filter(d -> d.itemId().equals("cobblestone"))
+                .mapToLong(SackStorage.Delta::qty).sum();
+        long ench = applied.stream().flatMap(List::stream).filter(d -> d.itemId().equals("ench"))
+                .mapToLong(SackStorage.Delta::qty).sum();
+        assertEquals(64 - 160, cobble, "both sides of the trade reach the database together");
+        assertEquals(1, ench);
+
+        service.setCompact(player, "cobblestone", false);
+        assertEquals(64, service.pickup(player, "cobblestone", 64));
+        assertEquals(118L, service.state(key).amount("cobblestone"), "turned off: no compacting");
+    }
+
+    @Test
+    void anOfflinePlayersSacksCanBeGivenTakenAndReset() throws Exception {
+        SackKey key = new SackKey(UUID.randomUUID(), "profile-1");
+        org.junit.jupiter.api.Assertions.assertTrue(service.give(key, "wheat", 7, "Admin"));
+        service.flush();
+        assertEquals(List.of(new SackStorage.Delta(key.owner(), "profile-1", "wheat", 7)), applied.get(0));
+
+        when(storage.withdraw(key.owner(), "profile-1", "wheat", 3)).thenReturn(true);
+        List<Boolean> took = new ArrayList<>();
+        service.take(key, "wheat", 3, "Admin", took::add);
+        assertEquals(List.of(true), took);
+
+        when(storage.clear(key.owner(), "profile-1", List.of("wheat"))).thenReturn(Map.of("wheat", 4L));
+        List<Long> removed = new ArrayList<>();
+        service.reset(key, List.of("wheat"), "Admin", removed::add);
+        assertEquals(List.of(4L), removed);
+        verify(storage).log(key.owner(), "profile-1", "Admin", "admin-reset", "wheat", 4);
+    }
+
+    @Test
+    void aResetOfAnOnlinePlayerKeepsWhatCameInMeanwhile() throws Exception {
+        Player player = loaded(10);
+        SackKey key = new SackKey(player.getUniqueId(), ScopeResolver.GLOBAL);
+        when(storage.clear(any(), any(), any())).thenReturn(Map.of("wheat", 10L));
+        service.reset(key, List.of("wheat"), "Admin", n -> { });
+        assertEquals(0L, service.state(key).amount("wheat"));
+        assertEquals(5, service.pickup(player, "wheat", 5));
+        assertEquals(5L, service.state(key).amount("wheat"));
+    }
 }

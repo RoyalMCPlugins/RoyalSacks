@@ -255,8 +255,12 @@ public final class SackStorage {
                 st.setString(3, scope);
                 st.setString(4, sackId);
                 st.setInt(5, expected);
-                return st.executeUpdate() == 1;
+                if (st.executeUpdate() == 1) {
+                    return true;
+                }
             }
+            // refused: any items taken above go back with the rollback (the insert of a 0 row too)
+            throw new NotEnough();
         });
     }
 

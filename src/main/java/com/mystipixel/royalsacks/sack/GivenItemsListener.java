@@ -49,9 +49,17 @@ public final class GivenItemsListener implements Listener {
     private final Map<UUID, Integer> touched = new HashMap<>();
     private final Map<UUID, List<Gain>> gains = new HashMap<>();
 
+    // true while the player has only their own inventory open
+    private final java.util.function.Predicate<Player> ownInventoryOnly;
+
     public GivenItemsListener(Plugin plugin, SackService service) {
+        this(plugin, service, p -> p.getOpenInventory().getTopInventory().getType() == InventoryType.CRAFTING);
+    }
+
+    GivenItemsListener(Plugin plugin, SackService service, java.util.function.Predicate<Player> ownInventoryOnly) {
         this.plugin = plugin;
         this.service = service;
+        this.ownInventoryOnly = ownInventoryOnly;
     }
 
     /** Marks the player as moving items themselves this tick. */
@@ -70,7 +78,7 @@ public final class GivenItemsListener implements Listener {
         int slot = event.getSlot();
         ItemStack now = event.getNewItemStack();
         if (slot < 0 || slot >= 36 || now == null || now.isEmpty() || touchedRecently(player.getUniqueId())
-                || player.getOpenInventory().getTopInventory().getType() != InventoryType.CRAFTING
+                || !ownInventoryOnly.test(player)
                 || !player.getItemOnCursor().isEmpty()) {
             return;
         }
