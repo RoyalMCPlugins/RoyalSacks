@@ -100,6 +100,10 @@ menu buttons (such as Insert and Sell) don't appear on their own. At startup it 
 none of your sacks and which buttons your `menus.yml` lacks; copy them from the jar's files, or delete a file to
 get the new default.
 
+New settings are added to `config.yml` at startup after an update, with their comments. Your own lines are not changed,
+and the file from before is kept next to it as `config.yml.bak-<date>`. One
+setting is left for you to add: `upgrades.pay-from-sacks`, because it changes what upgrades cost.
+
 ## Storage
 
 SQLite by default, or MySQL. Several servers can share one MySQL database:
