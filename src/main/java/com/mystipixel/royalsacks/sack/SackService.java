@@ -1179,7 +1179,8 @@ public final class SackService {
         write(pending.drain(key));
         CompletableFuture<BazaarHook.Sold> sale;
         try {
-            sale = bazaar.sellAll(player, amounts, (listing, qty) -> takeForSale(key, itemOf.get(listing), qty),
+            sale = bazaar.sellAll(player, amounts, (listing, qty) -> stillOn(id, key) ? takeForSale(key, itemOf.get(listing), qty)
+                            : CompletableFuture.completedFuture(false),
                     (listing, qty) -> giveBackFromSale(key, itemOf.get(listing), qty));
         } catch (RuntimeException | LinkageError e) {
             sale = CompletableFuture.failedFuture(e);
@@ -1259,14 +1260,21 @@ public final class SackService {
         return taken;
     }
 
+    // a sale only goes on while the seller is online and still on the profile it started on
+    private boolean stillOn(UUID id, SackKey key) {
+        Player now = Bukkit.getPlayer(id);
+        return now != null && key.equals(keyFor(now));
+    }
+
     // the Bazaar's give-back after a failed sale: into the same sack, online or not
     private void giveBackFromSale(SackKey key, String itemId, long qty) {
         if (itemId == null || qty <= 0) {
             return;
         }
         if (closing) {
+            SackKey now = scopes.whereNow(key);
             try {
-                storage.apply(List.of(new SackStorage.Delta(key.owner(), key.scope(), itemId, qty)));
+                storage.apply(List.of(new SackStorage.Delta(now.owner(), now.scope(), itemId, qty)));
             } catch (SQLException e) {
                 log.log(Level.SEVERE, "Could not give " + qty + " " + itemId + " back to " + key
                         + " after a failed Bazaar sale at shutdown; add them by hand.", e);
