@@ -412,6 +412,35 @@ public final class SackStorage {
         }
     }
 
+    /** Deletes the given items from one owner's sacks in one scope. Returns what was there, by item. */
+    public Map<String, Long> clear(UUID owner, String scope, java.util.Collection<String> items) throws SQLException {
+        return db.inTransaction(tx -> {
+            Map<String, Long> removed = new java.util.LinkedHashMap<>();
+            for (String item : items) {
+                try (PreparedStatement st = tx.connection().prepareStatement("SELECT qty FROM sack_contents "
+                        + "WHERE owner = ? AND scope = ? AND item_id = ?" + tx.dialect().forUpdate())) {
+                    st.setString(1, owner.toString());
+                    st.setString(2, scope);
+                    st.setString(3, item);
+                    try (ResultSet rs = st.executeQuery()) {
+                        if (!rs.next() || rs.getLong(1) == 0) {
+                            continue;
+                        }
+                        removed.put(item, rs.getLong(1));
+                    }
+                }
+                try (PreparedStatement st = tx.connection().prepareStatement(
+                        "DELETE FROM sack_contents WHERE owner = ? AND scope = ? AND item_id = ?")) {
+                    st.setString(1, owner.toString());
+                    st.setString(2, scope);
+                    st.setString(3, item);
+                    st.executeUpdate();
+                }
+            }
+            return removed;
+        });
+    }
+
     /** One line of the change log, for support questions. */
     public record LogLine(long at, String scope, String actor, String action, String itemId, long qty) {
     }

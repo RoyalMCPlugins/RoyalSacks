@@ -26,7 +26,7 @@ softdepend:
 commands:
   sacks:
     description: Open your sacks.
-    usage: /sacks [pickup [on|off]|insert [sack]|sell [sack]|reload|admin <give|take|view> <player> [item] [amount]]
+    usage: /sacks [pickup [sack|item] [on|off]|insert [sack]|sell [sack]|reload|admin <view|give|take|reset|log> <player> ...]
     aliases: [sack]
     permission: royalsacks.use
 permissions:

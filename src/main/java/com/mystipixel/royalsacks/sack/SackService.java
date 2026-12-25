@@ -560,6 +560,7 @@ public final class SackService {
                 current.add(itemId, -want);
             }
             hand(player, key, itemId, want);
+            log(key, player.getName(), "withdraw", itemId, want);
             refresh.run();
         });
     }
@@ -713,6 +714,8 @@ public final class SackService {
                     now.setTier(sackId, target);
                     sackCost.forEach((itemId, qty) -> now.add(itemId, -qty));
                 }
+                log(key, player.getName(), "upgrade", sackId, target);
+                sackCost.forEach((itemId, qty) -> log(key, player.getName(), "upgrade-paid", itemId, qty));
                 messages.send(player, "upgraded", Map.of("sack", sack.display(),
                         "tier", next.display(), "capacity", String.format("%,d", next.capacity())));
                 refresh.run();
@@ -1056,6 +1059,9 @@ public final class SackService {
             if (ok && state != null) {
                 state.add(itemId, -qty);
             }
+            if (ok) {
+                log(key, "Bazaar", "sold", itemId, qty);
+            }
         }, db.mainThread());
         return taken;
     }
@@ -1075,6 +1081,114 @@ public final class SackService {
             return;
         }
         returnToSack(key, itemId, qty);
+    }
+
+    /** Writes one change-log line; best effort, a failure is only logged. */
+    public void log(SackKey key, String actor, String action, String itemId, long qty) {
+        if (closing) {
+            // the database thread is gone; the stop's own lines say what happened
+            return;
+        }
+        db.submit("log " + action + " for " + key, () -> {
+            storage.log(key.owner(), key.scope(), actor, action, itemId, qty);
+            return null;
+        });
+    }
+
+    /** Deletes change-log lines older than {@code days} days, on the database thread. */
+    public void pruneLog(int days) {
+        long before = System.currentTimeMillis() - Duration.ofDays(Math.max(1, days)).toMillis();
+        db.submit("prune sack log", () -> {
+            int gone = storage.pruneLog(before);
+            if (gone > 0) {
+                log.info("Deleted " + gone + " sack log lines older than " + days + " days.");
+            }
+            return null;
+        });
+    }
+
+    /** The newest change-log lines of an owner. Completes on the main thread. */
+    public CompletableFuture<List<SackStorage.LogLine>> logOf(UUID owner, int offset, int limit) {
+        return db.submit("read log of " + owner, () -> storage.logOf(owner, offset, limit))
+                .thenApplyAsync(lines -> lines, db.mainThread());
+    }
+
+    /** The scopes an owner has sacks in, from the database. Completes on the main thread. */
+    public CompletableFuture<List<String>> scopesOf(UUID owner) {
+        return db.submit("scopes of " + owner, () -> storage.scopesOf(owner)).thenApplyAsync(s -> s, db.mainThread());
+    }
+
+    /**
+     * Admin: what a key's sacks hold, from this server's state when it is loaded here, else from the database.
+     * Works for offline players. Completes on the main thread.
+     */
+    public CompletableFuture<SackStorage.Snapshot> view(SackKey key) {
+        SackState loaded = states.get(key);
+        if (loaded != null) {
+            return CompletableFuture.completedFuture(new SackStorage.Snapshot(loaded.contents(), loaded.tiers()));
+        }
+        write(pending.drain(key));
+        return db.submit("admin view " + key, () -> storage.load(key.owner(), key.scope()))
+                .thenApplyAsync(snapshot -> snapshot, db.mainThread());
+    }
+
+    /** Admin: puts items into any key's sacks, online or not, ignoring capacity. */
+    public boolean give(SackKey key, String itemId, long qty, String actor) {
+        if (registry.sackOf(itemId) == null) {
+            return false;
+        }
+        returnToSack(key, itemId, qty);
+        log(key, actor, "admin-give", itemId, qty);
+        return true;
+    }
+
+    /** Admin: takes items out of any key's sacks, online or not. Reports through {@code done} on the main thread. */
+    public void take(SackKey key, String itemId, long qty, String actor, Consumer<Boolean> done) {
+        write(pending.drain(key));
+        db.submit("admin take " + qty + " " + itemId + " from " + key, () -> storage.withdraw(key.owner(), key.scope(), itemId, qty))
+                .whenCompleteAsync((ok, error) -> {
+                    boolean taken = error == null && ok;
+                    SackState state = states.get(key);
+                    if (taken && state != null) {
+                        state.add(itemId, -qty);
+                    }
+                    if (taken) {
+                        log(key, actor, "admin-take", itemId, qty);
+                    }
+                    done.accept(taken);
+                }, db.mainThread());
+    }
+
+    /**
+     * Admin: empties the given items out of a key's sacks (sizes stay), online or not. Reports how many items
+     * were removed, or -1 when it failed or the owner was busy, through {@code done} on the main thread.
+     */
+    public void reset(SackKey key, List<String> items, String actor, Consumer<Long> done) {
+        if (!busy.tryEnter(key.owner())) {
+            done.accept(-1L);
+            return;
+        }
+        write(pending.drain(key));
+        List<String> which = List.copyOf(items);
+        db.submit("admin reset " + which.size() + " items of " + key, () -> storage.clear(key.owner(), key.scope(), which))
+                .whenCompleteAsync((removed, error) -> {
+                    busy.exit(key.owner());
+                    if (error != null) {
+                        done.accept(-1L);
+                        return;
+                    }
+                    SackState state = states.get(key);
+                    long total = 0;
+                    for (Map.Entry<String, Long> e : removed.entrySet()) {
+                        // pickups since the drain stay: only what the database held is taken off
+                        if (state != null) {
+                            state.add(e.getKey(), -e.getValue());
+                        }
+                        total += e.getValue();
+                        log(key, actor, "admin-reset", e.getKey(), e.getValue());
+                    }
+                    done.accept(total);
+                }, db.mainThread());
     }
 
     /** Admin: puts items into an online player's current sack, ignoring capacity. */

@@ -126,6 +126,7 @@ public final class RoyalSacksPlugin extends JavaPlugin {
             this.expansion = placeholders;
         }
         SacksApi.bind(service);
+        service.pruneLog(getConfig().getInt("log.keep-days", 30));
 
         // a reload with players online
         for (Player player : getServer().getOnlinePlayers()) {

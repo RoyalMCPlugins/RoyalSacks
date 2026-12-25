@@ -234,7 +234,7 @@ class SackServiceTest {
         ItemStack diamonds = mock(ItemStack.class);
         when(matcher.count(player, "diamond")).thenReturn(2);
         when(matcher.take(player, "diamond", 2)).thenReturn(List.of(diamonds));
-        when(storage.upgrade(player.getUniqueId(), ScopeResolver.GLOBAL, "mining", 0, 1)).thenAnswer(call -> {
+        when(storage.upgrade(org.mockito.ArgumentMatchers.eq(player.getUniqueId()), org.mockito.ArgumentMatchers.eq(ScopeResolver.GLOBAL), org.mockito.ArgumentMatchers.eq("mining"), org.mockito.ArgumentMatchers.eq(0), org.mockito.ArgumentMatchers.eq(1), any())).thenAnswer(call -> {
             when(player.isDead()).thenReturn(true);
             return false;
         });
@@ -256,7 +256,7 @@ class SackServiceTest {
         when(vault.has(player, 500)).thenReturn(true);
         when(vault.take(player, 500)).thenReturn(economy);
         when(vault.refund(economy, player, 500)).thenReturn(refundWorks);
-        when(storage.upgrade(player.getUniqueId(), ScopeResolver.GLOBAL, "mining", 0, 1)).thenReturn(saved);
+        when(storage.upgrade(org.mockito.ArgumentMatchers.eq(player.getUniqueId()), org.mockito.ArgumentMatchers.eq(ScopeResolver.GLOBAL), org.mockito.ArgumentMatchers.eq("mining"), org.mockito.ArgumentMatchers.eq(0), org.mockito.ArgumentMatchers.eq(1), any())).thenReturn(saved);
         service.upgrade(player, "mining", () -> { });
         return player;
     }

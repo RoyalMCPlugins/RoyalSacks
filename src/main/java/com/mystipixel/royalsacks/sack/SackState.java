@@ -22,6 +22,11 @@ public final class SackState {
         return java.util.Collections.unmodifiableMap(contents);
     }
 
+    /** The tier stored for each sack that has one. */
+    public Map<String, Integer> tiers() {
+        return java.util.Collections.unmodifiableMap(tiers);
+    }
+
     public long amount(String itemId) {
         return contents.getOrDefault(itemId, 0L);
     }

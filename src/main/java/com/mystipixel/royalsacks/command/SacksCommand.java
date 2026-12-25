@@ -8,7 +8,10 @@ import com.mystipixel.royalsacks.sack.SackKey;
 import com.mystipixel.royalsacks.sack.SackRegistry;
 import com.mystipixel.royalsacks.sack.SackService;
 import com.mystipixel.royalsacks.sack.SackState;
+import com.mystipixel.royalsacks.scope.ScopeResolver;
+import com.mystipixel.royalsacks.storage.SackStorage;
 import org.bukkit.Bukkit;
+import org.bukkit.OfflinePlayer;
 import org.bukkit.command.Command;
 import org.bukkit.command.CommandSender;
 import org.bukkit.command.TabExecutor;
@@ -18,10 +21,12 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.UUID;
+import java.util.function.Consumer;
 
 /**
- * {@code /sacks [pickup [on|off]|insert [sack]|sell [sack]]}, and for admins {@code /sacks reload} and
- * {@code /sacks admin <give|take|view> <player> [item] [amount]}.
+ * {@code /sacks [pickup [sack|item] [on|off]|insert [sack]|sell [sack]]}, and for admins {@code /sacks reload} and
+ * {@code /sacks admin <view|give|take|reset|log> <player> ...}, which work for offline players too.
  */
 public final class SacksCommand implements TabExecutor {
 
@@ -107,9 +112,9 @@ public final class SacksCommand implements TabExecutor {
         return true;
     }
 
+    // /sacks admin <view|give|take|reset|log> <player> ...; works for offline players too
     private void admin(CommandSender sender, String[] args) {
         MessageManager messages = plugin.messages();
-        SackService service = plugin.service();
         if (!sender.hasPermission("royalsacks.admin")) {
             messages.send(sender, "no-permission");
             return;
@@ -118,61 +123,188 @@ public final class SacksCommand implements TabExecutor {
             messages.sendPlain(sender, "admin-usage", Map.of());
             return;
         }
-        Player target = Bukkit.getPlayerExact(args[2]);
+        String action = args[1].toLowerCase(Locale.ROOT);
+        OfflinePlayer target = Bukkit.getPlayerExact(args[2]);
+        if (target == null) {
+            target = Bukkit.getOfflinePlayerIfCached(args[2]);
+        }
         if (target == null) {
             messages.sendPlain(sender, "player-not-found", Map.of("player", args[2]));
             return;
         }
-        String action = args[1].toLowerCase(Locale.ROOT);
-        if (action.equals("view")) {
-            SackKey key = service.keyFor(target);
-            SackState state = key == null ? null : service.state(key);
-            if (state == null) {
-                messages.send(sender, "loading");
+        String name = target.getName() != null ? target.getName() : args[2];
+        switch (action) {
+            case "log" -> showLog(sender, target.getUniqueId(), name, args.length > 3 ? parsePage(args[3]) : 1);
+            case "view" -> withKey(sender, target, name, args.length > 3 ? args[3] : null,
+                    key -> view(sender, key, name));
+            case "give", "take" -> {
+                if (args.length < 5) {
+                    messages.sendPlain(sender, "admin-usage", Map.of());
+                    return;
+                }
+                String item = SackRegistry.normalize(args[3]);
+                long amount;
+                try {
+                    amount = Long.parseLong(args[4]);
+                } catch (NumberFormatException e) {
+                    amount = 0;
+                }
+                // capped so a typo can't overflow the stored total and fail every later write for that player
+                // take also accepts an id no sack lists any more, to clear what the menu can't show
+                boolean listed = plugin.service().registry().sackOf(item) != null;
+                if (amount <= 0 || amount > MAX_ADMIN_AMOUNT || (!listed && action.equals("give"))) {
+                    messages.sendPlain(sender, "admin-usage", Map.of());
+                    return;
+                }
+                long qty = amount;
+                withKey(sender, target, name, args.length > 5 ? args[5] : null, key -> {
+                    Map<String, String> values = Map.of("player", name, "item", item, "amount", String.format("%,d", qty));
+                    if (action.equals("give")) {
+                        messages.sendPlain(sender, plugin.service().give(key, item, qty, sender.getName())
+                                ? "admin-gave" : "admin-failed", values);
+                    } else {
+                        plugin.service().take(key, item, qty, sender.getName(),
+                                ok -> messages.sendPlain(sender, ok ? "admin-took" : "admin-failed", values));
+                    }
+                });
+            }
+            case "reset" -> {
+                if (args.length < 4) {
+                    messages.sendPlain(sender, "admin-usage", Map.of());
+                    return;
+                }
+                List<String> items = resetItems(args[3]);
+                if (items == null) {
+                    messages.sendPlain(sender, "admin-usage", Map.of());
+                    return;
+                }
+                String what = args[3].toLowerCase(Locale.ROOT);
+                withKey(sender, target, name, args.length > 4 ? args[4] : null, key ->
+                        plugin.service().reset(key, items, sender.getName(), removed -> messages.sendPlain(sender,
+                                removed < 0 ? "admin-failed" : "admin-reset", Map.of("player", name, "sack", what,
+                                        "amount", String.format("%,d", Math.max(0, removed))))));
+            }
+            default -> messages.sendPlain(sender, "admin-usage", Map.of());
+        }
+    }
+
+    // "all": every item stored or listed; a sack id: its items; null when it is neither
+    private List<String> resetItems(String arg) {
+        SackService service = plugin.service();
+        if (arg.equalsIgnoreCase("all")) {
+            return List.copyOf(allItems());
+        }
+        SackDefinition sack = service.registry().get(arg.toLowerCase(Locale.ROOT));
+        return sack == null ? null : sack.items();
+    }
+
+    private java.util.Set<String> allItems() {
+        return new java.util.LinkedHashSet<>(plugin.service().registry().items());
+    }
+
+    // the player's sacks to act on: the given scope, their current one when online, the only one there is,
+    // or one set per player; with several profiles and none given, they are listed to choose from
+    private void withKey(CommandSender sender, OfflinePlayer target, String name, String scope, Consumer<SackKey> then) {
+        MessageManager messages = plugin.messages();
+        SackService service = plugin.service();
+        UUID id = target.getUniqueId();
+        if (scope != null) {
+            if (scope.isBlank() || scope.length() > 64) {
+                messages.sendPlain(sender, "admin-usage", Map.of());
                 return;
             }
-            messages.sendPlain(sender, "admin-view-header", Map.of("player", target.getName(), "scope", key.scope()));
+            then.accept(new SackKey(id, scope));
+            return;
+        }
+        if (target instanceof Player online && online.isOnline()) {
+            SackKey key = service.keyFor(online);
+            if (key == null) {
+                messages.send(sender, "no-profile");
+                return;
+            }
+            then.accept(key);
+            return;
+        }
+        if (!service.perProfile()) {
+            then.accept(new SackKey(id, ScopeResolver.GLOBAL));
+            return;
+        }
+        service.scopesOf(id).whenComplete((scopes, error) -> {
+            if (error != null) {
+                messages.send(sender, "failed");
+            } else if (scopes.size() == 1) {
+                then.accept(new SackKey(id, scopes.get(0)));
+            } else if (scopes.isEmpty()) {
+                messages.sendPlain(sender, "admin-no-sacks", Map.of("player", name));
+            } else {
+                messages.sendPlain(sender, "admin-choose-scope", Map.of("player", name, "scopes", String.join(", ", scopes)));
+            }
+        });
+    }
+
+    private void view(CommandSender sender, SackKey key, String name) {
+        MessageManager messages = plugin.messages();
+        SackService service = plugin.service();
+        service.view(key).whenComplete((snapshot, error) -> {
+            if (error != null) {
+                messages.send(sender, "failed");
+                return;
+            }
+            messages.sendPlain(sender, "admin-view-header", Map.of("player", name, "scope", key.scope()));
             for (SackDefinition sack : service.registry().all()) {
+                Integer tier = snapshot.tiers().get(sack.id());
+                int effective = sack.effectiveTier(tier == null ? 0 : tier);
                 for (String item : sack.items()) {
-                    long amount = state.amount(item);
+                    long amount = snapshot.contents().getOrDefault(item, 0L);
                     if (amount > 0) {
                         messages.sendPlain(sender, "admin-view-line", Map.of("sack", sack.display(),
                                 "item", item, "amount", String.format("%,d", amount)));
                     }
                 }
+                if (effective > 0) {
+                    messages.sendPlain(sender, "admin-view-size", Map.of("sack", sack.display(),
+                            "tier", sack.tiers().get(effective - 1).display()));
+                }
             }
             // items stored before they were removed from a sack file: the menu can't show them
-            state.contents().forEach((item, amount) -> {
-                if (service.registry().sackOf(item) == null) {
+            snapshot.contents().forEach((item, amount) -> {
+                if (amount > 0 && service.registry().sackOf(item) == null) {
                     messages.sendPlain(sender, "admin-view-line", Map.of("sack", messages.get("admin-view-unlisted"),
                             "item", item, "amount", String.format("%,d", amount)));
                 }
             });
-            return;
-        }
-        if (args.length < 5 || !(action.equals("give") || action.equals("take"))) {
-            messages.sendPlain(sender, "admin-usage", Map.of());
-            return;
-        }
-        String item = SackRegistry.normalize(args[3]);
-        long amount;
+        });
+    }
+
+    static final int LOG_PAGE = 10;
+
+    private void showLog(CommandSender sender, UUID owner, String name, int page) {
+        MessageManager messages = plugin.messages();
+        plugin.service().logOf(owner, (page - 1) * LOG_PAGE, LOG_PAGE).whenComplete((lines, error) -> {
+            if (error != null) {
+                messages.send(sender, "failed");
+                return;
+            }
+            messages.sendPlain(sender, "admin-log-header", Map.of("player", name, "page", String.valueOf(page)));
+            if (lines.isEmpty()) {
+                messages.sendPlain(sender, "admin-log-empty", Map.of());
+            }
+            java.time.format.DateTimeFormatter format = java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm")
+                    .withZone(java.time.ZoneId.systemDefault());
+            for (SackStorage.LogLine line : lines) {
+                messages.sendPlain(sender, "admin-log-line", Map.of(
+                        "time", format.format(java.time.Instant.ofEpochMilli(line.at())),
+                        "actor", line.actor(), "action", line.action(), "item", line.itemId(),
+                        "amount", String.format("%,d", line.qty()), "scope", line.scope()));
+            }
+        });
+    }
+
+    private static int parsePage(String arg) {
         try {
-            amount = Long.parseLong(args[4]);
+            return Math.max(1, Integer.parseInt(arg));
         } catch (NumberFormatException e) {
-            amount = 0;
-        }
-        // capped so a typo can't overflow the stored total and fail every later write for that player
-        // take also accepts an id no sack lists any more, to clear what the menu can't show
-        boolean listed = service.registry().sackOf(item) != null;
-        if (amount <= 0 || amount > MAX_ADMIN_AMOUNT || (!listed && !action.equals("take"))) {
-            messages.sendPlain(sender, "admin-usage", Map.of());
-            return;
-        }
-        Map<String, String> values = Map.of("player", target.getName(), "item", item, "amount", String.format("%,d", amount));
-        if (action.equals("give")) {
-            messages.sendPlain(sender, service.give(target, item, amount) ? "admin-gave" : "admin-failed", values);
-        } else {
-            service.take(target, item, amount, ok -> messages.sendPlain(sender, ok ? "admin-took" : "admin-failed", values));
+            return 1;
         }
     }
 
@@ -201,10 +333,15 @@ public final class SacksCommand implements TabExecutor {
         } else if (args.length == 3 && args[0].equalsIgnoreCase("pickup") && !isOnOff(args[1])) {
             options.addAll(List.of("on", "off"));
         } else if (admin && args.length == 2 && args[0].equalsIgnoreCase("admin")) {
-            options.addAll(List.of("give", "take", "view"));
+            options.addAll(List.of("give", "take", "view", "reset", "log"));
         } else if (admin && args.length == 3 && args[0].equalsIgnoreCase("admin")) {
             Bukkit.getOnlinePlayers().forEach(p -> options.add(p.getName()));
-        } else if (admin && args.length == 4 && args[0].equalsIgnoreCase("admin")) {
+        } else if (admin && args.length == 4 && args[0].equalsIgnoreCase("admin")
+                && args[1].equalsIgnoreCase("reset")) {
+            options.add("all");
+            plugin.service().registry().all().forEach(sack -> options.add(sack.id()));
+        } else if (admin && args.length == 4 && args[0].equalsIgnoreCase("admin")
+                && (args[1].equalsIgnoreCase("give") || args[1].equalsIgnoreCase("take"))) {
             options.addAll(plugin.service().registry().items());
         }
         String typed = args[args.length - 1].toLowerCase(Locale.ROOT);
