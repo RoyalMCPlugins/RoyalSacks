@@ -40,8 +40,9 @@ Requires Paper 26.2 or newer (Java 25).
 - **EconGuard.** Optional. With [EconGuard](https://github.com/RoyalMCPlugins/EconGuard) installed, coins paid for
   bigger sacks are reported to it as `sacks/upgrade`, and given back ones as `sacks/upgrade-refund`. Sack sales
   are in its ledger too, as `bazaar/sell`, because RoyalBazaar reports every sale it makes.
-- **Per profile.** With RoyalSkyblock and PlaceholderAPI, each profile has its own sacks, the same way
-  RoyalWardrobe scopes wardrobes. A player with no active profile has no sacks, so nothing moves into or out
+- **Per profile.** With RoyalSkyblock, each profile has its own sacks; RoyalSacks asks RoyalSkyblock for the
+  active profile, so PlaceholderAPI isn't needed and `sacks.scope-placeholder` is not used. Without RoyalSkyblock
+  each player has one set. A player with no active profile has no sacks, so nothing moves into or out
   of an Ironman profile.
   RoyalSacks follows RoyalSkyblock's profile and coop events (RoyalSkyblock 2026.52.1 and later):
   - a new profile's sacks are read as soon as the player switches to it;
