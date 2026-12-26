@@ -843,7 +843,7 @@ public final class SackService {
             return;
         }
         if (paidWith != null) {
-            econGuard.upgradePaid(player, sackId, next.coins());
+            econGuard.upgradePaid(player, profileOf(key), sackId, next.coins());
         }
         int target = current + 1;
         String upgrade = "upgrade " + sackId + " to " + target + " for " + key;
@@ -885,7 +885,7 @@ public final class SackService {
                 Player now = live(player);
                 // without profiles there is one purse per player: refund it at once, online or not
                 if (!scopes.byProfileId() || now != null && key.equals(keyFor(now))) {
-                    refundCoins(paidWith, player, next.coins(), sackId);
+                    refundCoins(paidWith, player, key, next.coins(), sackId);
                 } else {
                     // the coins came from the profile that paid: owed to it, paid when the player is back on it
                     owe(key, next.coins(), player.getName(), sackId);
@@ -897,7 +897,7 @@ public final class SackService {
         });
     }
 
-    private void refundCoins(Economy paidWith, Player player, double coins, String sackId) {
+    private void refundCoins(Economy paidWith, Player player, SackKey key, double coins, String sackId) {
         String failure;
         try {
             failure = vault.refund(paidWith, player, coins) ? null : "the economy refused the deposit";
@@ -910,7 +910,7 @@ public final class SackService {
                     + ") through " + paidWith.getName() + " after a failed " + sackId + " upgrade (" + failure
                     + "); pay them back by hand.");
         } else {
-            econGuard.upgradeRefunded(player, sackId, coins);
+            econGuard.upgradeRefunded(player, profileOf(key), sackId, coins);
         }
     }
 
@@ -1076,7 +1076,7 @@ public final class SackService {
                         }
                     }
                     if (paid) {
-                        econGuard.upgradeRefunded(now, "owed", coins);
+                        econGuard.upgradeRefunded(now, profileOf(key), "owed", coins);
                         messages.send(now, "refund-owed", Map.of("amount", vault.format(coins)));
                     } else {
                         owe(key, coins, player.getName(), "earlier");
@@ -1282,6 +1282,11 @@ public final class SackService {
             return;
         }
         returnToSack(key, itemId, qty);
+    }
+
+    // the RoyalSkyblock profile a key is for, as EconGuard stores it: null when sacks are per player
+    private String profileOf(SackKey key) {
+        return key != null && scopes.byProfileId() ? key.scope() : null;
     }
 
     /** Writes one change-log line; best effort, a failure is only logged. */

@@ -64,7 +64,7 @@ class SackServiceTest {
     @SuppressWarnings("unchecked")
     void setUp() throws Exception {
         bukkit = mockStatic(Bukkit.class);
-        DbExecutor db = mock(DbExecutor.class);
+        db = mock(DbExecutor.class);
         // the database thread runs at once, and its answers arrive on the "main thread" at once
         when(db.mainThread()).thenReturn(MainThread.direct());
         when(db.submit(anyString(), any(Callable.class))).thenAnswer(call -> {
@@ -110,6 +110,8 @@ class SackServiceTest {
         when(player.getInventory()).thenReturn(inventory);
         return player;
     }
+
+    private DbExecutor db;
 
     private Player loaded(long wheat) throws SQLException {
         UUID id = UUID.randomUUID();
@@ -267,22 +269,60 @@ class SackServiceTest {
     @Test
     void aBoughtSizeIsReportedOnce() throws Exception {
         Player player = buying(true, true);
-        verify(econGuard).upgradePaid(player, "mining", 500);
+        verify(econGuard).upgradePaid(player, null, "mining", 500);
         verifyNoMoreInteractions(econGuard);
     }
 
     @Test
     void aFailedUpgradeIsReportedAsPaidAndGivenBack() throws Exception {
         Player player = buying(false, true);
-        verify(econGuard).upgradePaid(player, "mining", 500);
-        verify(econGuard).upgradeRefunded(player, "mining", 500);
+        verify(econGuard).upgradePaid(player, null, "mining", 500);
+        verify(econGuard).upgradeRefunded(player, null, "mining", 500);
     }
 
     @Test
     void aRefundTheEconomyRefusedIsNotReported() throws Exception {
         Player player = buying(false, false);
-        verify(econGuard).upgradePaid(player, "mining", 500);
+        verify(econGuard).upgradePaid(player, null, "mining", 500);
         verifyNoMoreInteractions(econGuard);
+    }
+
+    @Test
+    void aBoughtSizeOnAProfileIsReportedWithThatProfile() throws Exception {
+        String profile = UUID.randomUUID().toString();
+        service = new SackService(db, storage, messages, vault, econGuard, skyblock, Logger.getAnonymousLogger(),
+                new Scopes() {
+                    @Override
+                    public SackKey keyFor(Player player) {
+                        return new SackKey(player.getUniqueId(), profile);
+                    }
+
+                    @Override
+                    public boolean byProfileId() {
+                        return true;
+                    }
+                });
+        service.configure(registry, matcher, new SackService.Settings(true, false, 60_000));
+        when(registry.get("mining")).thenReturn(new SackDefinition("mining", "Mining", "cobblestone",
+                List.of("cobblestone"), List.of(new SackDefinition.Tier("Small", 100, 500, List.of()))));
+        UUID id = UUID.randomUUID();
+        Player player = player(id);
+        bukkit.when(() -> Bukkit.getPlayer(id)).thenReturn(player);
+        when(storage.load(id, profile)).thenReturn(new SackStorage.Snapshot(Map.of(), Map.of()));
+        service.load(new SackKey(id, profile));
+        Economy economy = mock(Economy.class);
+        when(vault.isReady()).thenReturn(true);
+        when(vault.has(player, 500)).thenReturn(true);
+        when(vault.take(player, 500)).thenReturn(economy);
+        when(vault.refund(economy, player, 500)).thenReturn(true);
+        when(storage.upgrade(org.mockito.ArgumentMatchers.eq(id), org.mockito.ArgumentMatchers.eq(profile),
+                org.mockito.ArgumentMatchers.eq("mining"), org.mockito.ArgumentMatchers.eq(0),
+                org.mockito.ArgumentMatchers.eq(1), any())).thenReturn(false);
+
+        service.upgrade(player, "mining", () -> { });
+
+        verify(econGuard).upgradePaid(player, profile, "mining", 500);
+        verify(econGuard).upgradeRefunded(player, profile, "mining", 500);
     }
 
     @Test
@@ -369,7 +409,7 @@ class SackServiceTest {
     void anUpgradeStillRunningAtShutdownThatWasSavedIsNotRefunded() throws Exception {
         Player player = stuckUpgrade(new CompletableFuture<>(), 1);
         verify(vault, never()).refund(any(), any(), org.mockito.ArgumentMatchers.anyDouble());
-        verify(econGuard, never()).upgradeRefunded(any(), any(), org.mockito.ArgumentMatchers.anyDouble());
+        verify(econGuard, never()).upgradeRefunded(any(), any(), any(), org.mockito.ArgumentMatchers.anyDouble());
     }
 
     @Test
@@ -383,7 +423,7 @@ class SackServiceTest {
         CompletableFuture<Object> cancelled = new CompletableFuture<>();
         cancelled.completeExceptionally(new java.util.concurrent.CancellationException("shut down before this ran"));
         Player player = stuckUpgrade(cancelled, 0);
-        verify(econGuard).upgradeRefunded(player, "mining", 500);
+        verify(econGuard).upgradeRefunded(player, null, "mining", 500);
     }
 
     // fails while shutdown() waits for it, as an interrupted write does
@@ -398,11 +438,11 @@ class SackServiceTest {
     void anUpgradeThatFailedAtShutdownIsRefundedOnlyWhenTheDatabaseShowsTheOldSize() throws Exception {
         service.stuckWait = java.time.Duration.ofSeconds(2);
         Player player = stuckUpgradeWaiting(failsDuringTheWait(), 0);
-        verify(econGuard).upgradeRefunded(player, "mining", 500);
+        verify(econGuard).upgradeRefunded(player, null, "mining", 500);
 
         setUpAgain();
         Player saved = stuckUpgradeWaiting(failsDuringTheWait(), 1);
-        verify(econGuard, never()).upgradeRefunded(saved, "mining", 500);
+        verify(econGuard, never()).upgradeRefunded(saved, null, "mining", 500);
     }
 
     private Player stuckUpgradeWaiting(CompletableFuture<Object> answer, int tierInDatabase) throws Exception {
@@ -427,13 +467,13 @@ class SackServiceTest {
             return new SackStorage.Snapshot(Map.of(), Map.of("mining", 0));
         });
         service.shutdown(java.time.Duration.ofMillis(10));
-        verify(econGuard, never()).upgradeRefunded(any(), any(), org.mockito.ArgumentMatchers.anyDouble());
+        verify(econGuard, never()).upgradeRefunded(any(), any(), any(), org.mockito.ArgumentMatchers.anyDouble());
     }
 
     @Test
     void aSizeThatIsNeitherOldNorNewIsNotRefunded() throws Exception {
         Player player = stuckUpgradeWaiting(failsDuringTheWait(), 3);
-        verify(econGuard, never()).upgradeRefunded(player, "mining", 500);
+        verify(econGuard, never()).upgradeRefunded(player, null, "mining", 500);
     }
 
     private void setUpAgain() throws Exception {
