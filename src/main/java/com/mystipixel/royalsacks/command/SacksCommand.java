@@ -277,7 +277,7 @@ public final class SacksCommand implements TabExecutor {
                 }
                 String name = target.getName() != null ? target.getName() : args[2];
                 profiles.handBack(target.getUniqueId(), profile).whenComplete((outcome, error) ->
-                        tellOutcome(sender, error == null ? outcome : null, name));
+                        tellHandBack(sender, error == null ? outcome : null, name));
                 return true;
             }
             default -> {
@@ -289,6 +289,14 @@ public final class SacksCommand implements TabExecutor {
     private void tellOutcome(CommandSender sender, com.mystipixel.royalcommon.profile.ProfileScope.Outcome outcome,
                              String name) {
         String key = outcomeKey(outcome);
+        plugin.messages().sendPlain(sender, key, Map.of("player", name));
+    }
+
+    // hand-back only works once the removal of RoyalSkyblock was confirmed on this server
+    private void tellHandBack(CommandSender sender, com.mystipixel.royalcommon.profile.ProfileScope.Outcome outcome,
+                              String name) {
+        String key = outcome == com.mystipixel.royalcommon.profile.ProfileScope.Outcome.NOT_NOW
+                ? "hand-back-not-now" : outcomeKey(outcome);
         plugin.messages().sendPlain(sender, key, Map.of("player", name));
     }
 
