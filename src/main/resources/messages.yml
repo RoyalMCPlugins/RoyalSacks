@@ -63,6 +63,7 @@ profile-outcome-no-profile-for-it: "&e{player} has no own profile that isn't Iro
 profile-outcome-busy: "&e{player}'s sacks are busy right now; try again in a moment."
 profile-outcome-on-another-server: "&e{player} is on another server that uses this database; try when they are not."
 profile-outcome-not-now: "&cNot possible right now (old data moves need RoyalSkyblock running; hand-back needs it removed for good)."
+hand-back-not-now: "&cHand-back works only after the removal of RoyalSkyblock is confirmed on this server: /sacks admin skyblock-removed confirm, then restart."
 profile-outcome-failed: "&cThat failed; see the console."
 skyblock-removed-explain: "&eIf RoyalSkyblock was removed for good, confirm with /sacks admin skyblock-removed confirm. From the next start each player has one set of sacks again, for all Royal plugins. Profiles' sacks stay stored; give one back with /sacks admin hand-back <player> <profile>. Putting RoyalSkyblock back later brings them all back."
 skyblock-removed-confirmed: "&aNoted. From the next start sacks are per player."
