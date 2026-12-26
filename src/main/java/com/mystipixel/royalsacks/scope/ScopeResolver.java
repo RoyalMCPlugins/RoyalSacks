@@ -4,78 +4,61 @@ import org.bukkit.Bukkit;
 import org.bukkit.entity.Player;
 import org.bukkit.plugin.Plugin;
 
-import java.lang.reflect.Method;
 import java.util.Locale;
-import java.util.UUID;
 import java.util.function.Consumer;
 
 /**
- * Decides which scope a player's sacks belong to.
+ * The {@code sacks.scope-placeholder} setting. It only counts on a server without RoyalSkyblock (the shared
+ * profile helper decides that, see {@link SackScopes}), and only when it names another profile plugin's
+ * placeholder and PlaceholderAPI is installed: then each of that plugin's profiles has its own sacks. Otherwise
+ * each player has one {@link #GLOBAL} set.
  *
- * <p>While RoyalSkyblock runs, the scope is always the player's active profile id, asked from RoyalSkyblock itself
- * ({@code RoyalSkyblockApi.activeProfileId}); PlaceholderAPI isn't needed and the setting is ignored, whatever it
- * holds. Only without RoyalSkyblock the placeholder decides: the active-profile id when its expansion is registered, otherwise one
- * {@link #GLOBAL} set of sacks per player.
- *
- * <p>In per-profile mode a player with no active profile (still loading, or RoyalSkyblock gone meanwhile) gets
- * {@code null}, never {@link #GLOBAL}: the global sacks are shared by every profile, so falling back to them
- * would move items between profiles. Per-profile mode stays latched once seen, until a restart.
+ * <p>Per profile, an unresolved placeholder yields {@code null}, never {@link #GLOBAL}: the global sacks are shared
+ * by every profile. That mode starts as soon as the plugin that owns the expansion is enabled and stays latched
+ * once the expansion has been seen, until a restart.
  */
 public final class ScopeResolver {
 
     public static final String GLOBAL = "global";
     static final String SKYBLOCK_PLACEHOLDER = "%royalskyblock_profile_id%";
 
-    /** RoyalSkyblock's answer for the active profile. */
-    interface Profiles {
-        /** Whether RoyalSkyblock is enabled and can be asked. */
-        boolean running();
-
-        /** The player's active profile id, or null while none is loaded. */
-        UUID active(UUID player);
-    }
-
     private final boolean placeholderApi;
     private final String placeholder;
     private final String expansion;
-    private final Profiles skyblock;
     private final Consumer<String> warn;
     private boolean seenExpansion;
-    private boolean seenSkyblock;
     private boolean warned;
 
     public ScopeResolver(String placeholder) {
         this(placeholder, null, null);
     }
 
-    /** As above, keeping {@code previous}'s per-profile latch when the placeholder is unchanged (a reload). */
+    /** As above, keeping {@code previous}'s latch and console note when the placeholder is unchanged (a reload). */
     public ScopeResolver(String placeholder, ScopeResolver previous, Consumer<String> warn) {
-        this(placeholder, previous, warn, Bukkit.getPluginManager().isPluginEnabled("PlaceholderAPI"),
-                new SkyblockApi(warn));
+        this(placeholder, previous, warn, Bukkit.getPluginManager().isPluginEnabled("PlaceholderAPI"));
     }
 
-    ScopeResolver(String placeholder, ScopeResolver previous, Consumer<String> warn, boolean placeholderApi,
-                  Profiles skyblock) {
+    ScopeResolver(String placeholder, ScopeResolver previous, Consumer<String> warn, boolean placeholderApi) {
         this.placeholder = placeholder == null ? "" : placeholder.trim();
         this.expansion = expansionOf(this.placeholder);
         this.placeholderApi = placeholderApi;
-        this.skyblock = skyblock;
         this.warn = warn == null ? message -> { } : warn;
-        this.seenExpansion = previous != null && previous.seenExpansion && previous.placeholder.equals(this.placeholder);
-        this.seenSkyblock = previous != null && previous.seenSkyblock;
-        this.warned = previous != null && previous.warned && previous.placeholder.equals(this.placeholder);
+        boolean same = previous != null && previous.placeholder.equals(this.placeholder);
+        this.seenExpansion = same && previous.seenExpansion;
+        this.warned = same && previous.warned;
     }
 
-    /** The scope for {@code player}'s sacks, or {@code null} if per-profile and no profile resolves. */
+    /** Whether the setting names another profile plugin's placeholder that can be asked. */
+    public boolean otherProfilePlugin() {
+        return placeholderApi && expansion != null && !placeholder.equalsIgnoreCase(SKYBLOCK_PLACEHOLDER);
+    }
+
+    /**
+     * The scope for {@code player}'s sacks on a server without RoyalSkyblock: another profile plugin's profile,
+     * {@code null} when that plugin is per profile but has none for them, otherwise {@link #GLOBAL}.
+     */
     public String scopeFor(Player player) {
-        if (fromSkyblock()) {
-            if (!skyblock.running()) {
-                return null;   // RoyalSkyblock went away: refuse rather than share
-            }
-            UUID id = skyblock.active(player.getUniqueId());
-            return id == null ? null : id.toString();
-        }
-        if (!perProfile()) {
+        if (!otherProfilePlugin() || !perProfile()) {
             return GLOBAL;
         }
         if (!registered()) {
@@ -92,43 +75,25 @@ public final class ScopeResolver {
         return null;
     }
 
-    /**
-     * Whether sacks are scoped per profile. Checked live rather than at enable, because plugins and expansions
-     * can come up after this one, and latched once seen.
-     */
-    public boolean perProfile() {
-        if (fromSkyblock()) {
-            return true;
+    /** For RoyalSkyblock running: says once that the setting is not used, unless it is RoyalSkyblock's own. */
+    public void skyblockRuns() {
+        if (warned || placeholder.equalsIgnoreCase(SKYBLOCK_PLACEHOLDER)) {
+            return;
         }
+        warned = true;
+        warn.accept("sacks.scope-placeholder is " + (placeholder.isEmpty() ? "blank" : "'" + placeholder + "'")
+                + ", but RoyalSkyblock is running: each profile has its own sacks, and the setting is not used."
+                + (placeholder.isEmpty() ? "" : " Sacks saved under that placeholder before stay where they"
+                + " are; see them with /sacks admin view <player> <scope>."));
+    }
+
+    private boolean perProfile() {
         seenExpansion = perProfile(registered(), seenExpansion);
         return seenExpansion || ownerEnabled();
     }
 
-    /** Whether scopes are RoyalSkyblock profile ids, so RoyalSkyblock's profile and coop events apply to them. */
-    public boolean byProfileId() {
-        return fromSkyblock() || (placeholder.equalsIgnoreCase(SKYBLOCK_PLACEHOLDER) && perProfile());
-    }
-
-    // RoyalSkyblock answers whenever it runs; the setting only counts on a server without it
-    boolean fromSkyblock() {
-        if (!seenSkyblock && skyblock.running()) {
-            seenSkyblock = true;
-            if (!warned && !placeholder.equalsIgnoreCase(SKYBLOCK_PLACEHOLDER)) {
-                warned = true;
-                warn.accept("sacks.scope-placeholder is " + (placeholder.isEmpty() ? "blank" : "'" + placeholder + "'")
-                        + ", but RoyalSkyblock is running: each profile has its own sacks, and the setting is not used."
-                        + (placeholder.isEmpty() ? "" : " Sacks saved under that placeholder before stay where they"
-                        + " are; see them with /sacks admin view <player> <scope>."));
-            }
-        }
-        return seenSkyblock;
-    }
-
-    // RoyalSkyblock is enabled but hasn't registered %royalskyblock_...% yet: still per profile
+    // the plugin that owns the expansion is enabled but hasn't registered it yet: still per profile
     private boolean ownerEnabled() {
-        if (!placeholderApi || expansion == null) {
-            return false;
-        }
         for (Plugin plugin : Bukkit.getPluginManager().getPlugins()) {
             if (plugin.isEnabled() && plugin.getName().toLowerCase(Locale.ROOT).equals(expansion)) {
                 return true;
@@ -139,40 +104,6 @@ public final class ScopeResolver {
 
     static boolean perProfile(boolean registeredNow, boolean seenBefore) {
         return registeredNow || seenBefore;
-    }
-
-    // RoyalSkyblockApi, by reflection so RoyalSkyblock stays optional
-    private static final class SkyblockApi implements Profiles {
-        private final Method activeProfileId;
-
-        SkyblockApi(Consumer<String> warn) {
-            Method found = null;
-            if (Bukkit.getPluginManager().getPlugin("RoyalSkyblock") != null) {
-                try {
-                    found = Class.forName("com.mystipixel.royalskyblock.api.RoyalSkyblockApi")
-                            .getMethod("activeProfileId", UUID.class);
-                } catch (ReflectiveOperationException | LinkageError tooOld) {
-                    if (warn != null) {
-                        warn.accept("This RoyalSkyblock can't tell RoyalSacks the active profile; update RoyalSkyblock.");
-                    }
-                }
-            }
-            this.activeProfileId = found;
-        }
-
-        @Override
-        public boolean running() {
-            return activeProfileId != null && Bukkit.getPluginManager().isPluginEnabled("RoyalSkyblock");
-        }
-
-        @Override
-        public UUID active(UUID player) {
-            try {
-                return (UUID) activeProfileId.invoke(null, player);
-            } catch (ReflectiveOperationException | ClassCastException e) {
-                return null;
-            }
-        }
     }
 
     private boolean registered() {

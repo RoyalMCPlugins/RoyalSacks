@@ -71,7 +71,7 @@ public final class SackService {
     private final EconGuardHook econGuard;
     private final SkyblockSave skyblock;
     private final Logger log;
-    private final Supplier<ScopeResolver> scopes;
+    private final Scopes scopes;
     private SackRegistry registry;
     private ItemMatcher matcher;
     private Settings settings;
@@ -101,15 +101,11 @@ public final class SackService {
 
     private final Map<UUID, HeldRefund> heldRefunds = new HashMap<>();
 
-    private record Move(SackKey from, SackKey to, boolean tiers) {
-    }
-
     // players whose sack took items they had dropped themselves: saved once the next flush has written the sack,
     // so a crash can't hand the dropped items back through an older inventory save as well
     private final Set<UUID> saveDue = new HashSet<>();
 
     // moves the database refused, tried again with each flush
-    private final List<Move> retryMoves = new ArrayList<>();
 
     private record Unconfirmed(List<SackStorage.Delta> deltas, CompletableFuture<Void> result) {
     }
@@ -128,6 +124,11 @@ public final class SackService {
     public SackService(DbExecutor db, SackStorage storage, MessageManager messages, VaultHook vault,
                        EconGuardHook econGuard, SkyblockSave skyblock,
                        Logger log, Supplier<ScopeResolver> scopes) {
+        this(db, storage, messages, vault, econGuard, skyblock, log, Scopes.of(scopes));
+    }
+
+    public SackService(DbExecutor db, SackStorage storage, MessageManager messages, VaultHook vault,
+                       EconGuardHook econGuard, SkyblockSave skyblock, Logger log, Scopes scopes) {
         this.db = db;
         this.storage = storage;
         this.messages = messages;
@@ -162,8 +163,7 @@ public final class SackService {
 
     /** The key for the player's current scope, or null when per-profile and they have no profile. */
     public SackKey keyFor(Player player) {
-        String scope = scopes.get().scopeFor(player);
-        return scope == null ? null : new SackKey(player.getUniqueId(), scope);
+        return scopes.keyFor(player);
     }
 
     /** The loaded state for a key, or null when it hasn't been read yet. */
@@ -190,6 +190,10 @@ public final class SackService {
         SackKey key = keyFor(player);
         if (key != null) {
             load(key);
+            if (!scopes.byProfileId()) {
+                // with profiles the helper says when a profile is in use (profileLoaded); without, it's now
+                payOwed(player, key);
+            }
         }
     }
 
@@ -300,9 +304,8 @@ public final class SackService {
      * main thread.
      */
     public CompletableFuture<java.util.SortedSet<String>> knownScopes(UUID owner) {
-        ScopeResolver resolver = scopes.get();
         boolean global = !perProfile();
-        CompletableFuture<List<String>> profiles = resolver != null && resolver.byProfileId() ? skyblockProfiles(owner)
+        CompletableFuture<List<String>> profiles = scopes.byProfileId() ? skyblockProfiles(owner)
                 : CompletableFuture.completedFuture(List.of());
         return scopesOf(owner).thenCombine(profiles, (stored, ids) -> {
             java.util.SortedSet<String> all = new java.util.TreeSet<>(stored);
@@ -564,11 +567,6 @@ public final class SackService {
                 }
             }
         }, db.mainThread());
-        if (!retryMoves.isEmpty()) {
-            List<Move> again = new ArrayList<>(retryMoves);
-            retryMoves.clear();
-            again.forEach(m -> move(m.from(), m.to(), m.tiers()));
-        }
         if (settings.notifyActionBar()) {
             picked.forEach((id, qty) -> {
                 Player player = Bukkit.getPlayer(id);
@@ -589,6 +587,17 @@ public final class SackService {
         return write(deltas, true);
     }
 
+    // changes that failed to write go where their key's sacks are now: a coop payout may have moved them meanwhile
+    private List<SackStorage.Delta> whereNow(List<SackStorage.Delta> deltas) {
+        List<SackStorage.Delta> out = new ArrayList<>(deltas.size());
+        for (SackStorage.Delta d : deltas) {
+            SackKey now = scopes.whereNow(new SackKey(d.owner(), d.scope()));
+            out.add(now.owner().equals(d.owner()) && now.scope().equals(d.scope()) ? d
+                    : new SackStorage.Delta(now.owner(), now.scope(), d.itemId(), d.qty()));
+        }
+        return out;
+    }
+
     // split: after a failure, retry each player's changes on their own, so one bad row (an overflow, a
     // constraint) can't hold back everyone else's pickups until shutdown
     private CompletableFuture<Void> write(List<SackStorage.Delta> deltas, boolean split) {
@@ -596,7 +605,7 @@ public final class SackService {
             return CompletableFuture.completedFuture(null);
         }
         if (closing) {
-            pending.restore(deltas);
+            pending.restore(whereNow(deltas));
             return CompletableFuture.completedFuture(null);
         }
         long seq = ++writeSeq;
@@ -626,7 +635,7 @@ public final class SackService {
                 log.warning("Could not write " + deltas.size() + " sack changes for " + byKey.keySet()
                         + "; retrying with the next flush: " + error);
             }
-            pending.restore(deltas);
+            pending.restore(whereNow(deltas));
         }, db.mainThread()).thenApply(ok -> null);
     }
 
@@ -650,7 +659,7 @@ public final class SackService {
         SackKey key = keyFor(player);
         SackState state = key == null ? null : states.get(key);
         if (state == null) {
-            messages.send(player, key == null ? "no-profile" : "loading");
+            messages.send(player, key == null ? whyNot(player) : "loading");
             return;
         }
         SackDefinition owner = registry.sackOf(itemId);
@@ -758,7 +767,9 @@ public final class SackService {
         return now == null || !now.isConnected() || now.isDead() ? null : now;
     }
 
-    private void returnToSack(SackKey key, String itemId, long qty) {
+    // a late return goes where the key's sacks are now: a coop payout may have moved them meanwhile
+    private void returnToSack(SackKey late, String itemId, long qty) {
+        SackKey key = scopes.whereNow(late);
         SackState state = states.get(key);
         if (state != null) {
             state.add(itemId, qty);
@@ -772,7 +783,7 @@ public final class SackService {
         SackKey key = keyFor(player);
         SackState state = key == null ? null : states.get(key);
         if (sack == null || state == null) {
-            messages.send(player, key == null ? "no-profile" : "loading");
+            messages.send(player, key == null ? whyNot(player) : "loading");
             return;
         }
         if (!sack.usableBy(player)) {
@@ -871,7 +882,14 @@ public final class SackService {
                 return;
             }
             if (paidWith != null) {
-                refundCoins(paidWith, player, next.coins(), sackId);
+                Player now = live(player);
+                // without profiles there is one purse per player: refund it at once, online or not
+                if (!scopes.byProfileId() || now != null && key.equals(keyFor(now))) {
+                    refundCoins(paidWith, player, next.coins(), sackId);
+                } else {
+                    // the coins came from the profile that paid: owed to it, paid when the player is back on it
+                    owe(key, next.coins(), player.getName(), sackId);
+                }
             }
             giveBack(player, key, taken);
             messages.send(player, error == null ? "changed" : "failed");
@@ -955,8 +973,7 @@ public final class SackService {
 
     /** Whether sacks are scoped by RoyalSkyblock profile id. */
     public boolean perProfile() {
-        ScopeResolver resolver = scopes.get();
-        return resolver != null && resolver.byProfileId();
+        return scopes.byProfileId();
     }
 
     /** Whether a withdrawal or upgrade of the player's is waiting on the database. */
@@ -964,83 +981,107 @@ public final class SackService {
         return busy.isBusy(player);
     }
 
+    /** The message for a player who has no sacks to use right now. */
+    public String whyNot(Player player) {
+        return scopes.whyNot(player);
+    }
+
     /**
-     * The player's active profile changed: writes and forgets the sacks of every other scope of theirs and
-     * reads the new one now, so the first pickup on it already goes to the sack.
+     * The profile helper says the key's sacks may be used now (a join, a switch, or after a move changed them):
+     * writes and forgets the player's other keys, reads this one again even when it is in memory, and pays coins
+     * owed to it.
      */
-    public void switched(Player player) {
-        UUID id = player.getUniqueId();
+    public void profileLoaded(SackKey key) {
+        UUID id = key.owner();
         // a profile switch can swap the whole inventory; that's not something given to the player
         handing.accept(id);
-        SackKey now = keyFor(player);
         List<SackKey> old = new ArrayList<>();
-        for (SackKey key : states.keySet()) {
-            if (key.owner().equals(id) && !key.equals(now)) {
-                old.add(key);
+        for (SackKey other : states.keySet()) {
+            if (other.owner().equals(id)) {
+                old.add(other);
             }
         }
-        for (SackKey key : old) {
-            write(pending.drain(key));
-            states.remove(key);
+        for (SackKey other : old) {
+            write(pending.drain(other));
+            states.remove(other);
         }
-        if (now != null && !states.containsKey(now)) {
-            load(now);
+        Player player = Bukkit.getPlayer(id);
+        if (player != null && key.equals(keyFor(player))) {
+            load(key);
+            payOwed(player, key);
         }
     }
 
-    /**
-     * Moves every item stored under {@code from} onto {@code to} (a coop payout or a forfeit claim). With
-     * {@code tiers}, sizes bought under {@code from} come along where they are higher. Safe to repeat.
-     */
-    public CompletableFuture<Long> move(SackKey from, SackKey to, boolean tiers) {
-        if (closing) {
-            log.severe("RoyalSacks is shutting down: sack contents of " + from + " were not moved to " + to
-                    + (tiers ? " (with sizes)" : "") + "; move them by hand.");
-            return CompletableFuture.failedFuture(new IllegalStateException("RoyalSacks is shutting down"));
-        }
-        write(pending.drain(from));
-        write(pending.drain(to));
-        CompletableFuture<Long> moved = db.submit("move sacks " + from + " -> " + to,
-                () -> storage.move(from.owner(), from.scope(), to.owner(), to.scope(), tiers));
-        moved.whenCompleteAsync((qty, error) -> {
-            if (error != null) {
-                // RoyalSkyblock won't ask again, so keep trying with every flush until the database answers
-                log.log(Level.WARNING, "Could not move sack contents from " + from + " to " + to
-                        + "; retrying with the next flush", error);
-                retryMoves.add(new Move(from, to, tiers));
-                return;
-            }
-            states.remove(from);
-            if (qty > 0 || tiers) {
-                log.info("Moved " + qty + " sack items from " + from + " to " + to + ".");
-            }
-            // re-read the target if this server shows it, so the moved items appear
-            if (states.remove(to) != null && Bukkit.getPlayer(to.owner()) != null) {
-                load(to);
-            }
-        }, db.mainThread());
-        return moved;
-    }
-
-    /** Deletes everything stored under {@code key} (a deleted profile, or forfeited items nobody claimed). */
-    public CompletableFuture<Void> delete(SackKey key, String why) {
-        if (closing) {
-            log.warning("RoyalSacks is shutting down: sack contents of " + key + " (" + why + ") were not deleted.");
-            return CompletableFuture.failedFuture(new IllegalStateException("RoyalSacks is shutting down"));
-        }
-        // changes for a key that is being deleted would only bring rows back
-        pending.drain(key);
+    /** The key's sacks are about to be moved or deleted: writes what is pending and drops the copy. */
+    public void forget(SackKey key) {
+        write(pending.drain(key));
         states.remove(key);
-        CompletableFuture<Void> done = db.submit("delete sacks " + key, () -> {
-            storage.delete(key.owner(), key.scope());
+    }
+
+    private void owe(SackKey paidFrom, double coins, String name, String sackId) {
+        SackKey key = scopes.whereNow(paidFrom);
+        if (closing) {
+            // the database thread has stopped: note it here, at shutdown, rather than drop it
+            try {
+                storage.addOwed(key.owner(), key.scope(), coins);
+                log.info("A failed " + sackId + " upgrade owes " + coins + " coins to " + name + " (" + key
+                        + "); paid when they are back on that profile.");
+            } catch (SQLException e) {
+                log.log(Level.SEVERE, "Could not note " + coins + " coins owed to " + name + " (" + key + ") after a"
+                        + " failed " + sackId + " upgrade; pay them back by hand.", e);
+            }
+            return;
+        }
+        db.submit("owe " + coins + " coins to " + key, () -> {
+            storage.addOwed(key.owner(), key.scope(), coins);
             return null;
-        });
-        done.whenCompleteAsync((ok, error) -> {
+        }).whenCompleteAsync((ok, error) -> {
             if (error != null) {
-                log.log(Level.WARNING, "Could not delete sack contents of " + key + " (" + why + ")", error);
+                log.log(Level.SEVERE, "Could not note " + coins + " coins owed to " + name + " (" + key + ") after a"
+                        + " failed " + sackId + " upgrade; pay them back by hand.", error);
+            } else {
+                log.info("A failed " + sackId + " upgrade owes " + coins + " coins to " + name + " (" + key
+                        + "); paid when they are back on that profile.");
             }
         }, db.mainThread());
-        return done;
+    }
+
+    private void payOwed(Player player, SackKey key) {
+        if (!vault.isReady()) {
+            return;
+        }
+        java.util.concurrent.atomic.AtomicReference<Double> taken = new java.util.concurrent.atomic.AtomicReference<>(0.0);
+        CompletableFuture<Boolean> took = db.submit("coins owed to " + key, () -> {
+            double owed = storage.takeOwed(key.owner(), key.scope());
+            if (owed > 0) {
+                // in the console before it is paid, so a crash in between can be put right by hand
+                log.info("Paying " + owed + " coins owed to " + player.getName() + " (" + key + ").");
+            }
+            taken.set(owed);
+            return owed > 0;
+        });
+        // tracked, so a stop before the result arrives still pays (or owes again) instead of dropping it
+        track(took, null, "paying coins owed to " + player.getName() + " (" + key + ")", (any, error) -> {
+                    double coins = taken.get();
+                    if (error != null || !Boolean.TRUE.equals(any) || coins <= 0) {
+                        return;
+                    }
+                    Player now = live(player);
+                    boolean paid = false;
+                    if (now != null && key.equals(keyFor(now))) {
+                        try {
+                            paid = vault.deposit(now, coins);
+                        } catch (RuntimeException | LinkageError e) {
+                            paid = false;
+                        }
+                    }
+                    if (paid) {
+                        econGuard.upgradeRefunded(now, "owed", coins);
+                        messages.send(now, "refund-owed", Map.of("amount", vault.format(coins)));
+                    } else {
+                        owe(key, coins, player.getName(), "earlier");
+                    }
+                });
     }
 
     /**
@@ -1052,7 +1093,7 @@ public final class SackService {
         SackKey key = keyFor(player);
         SackState state = key == null ? null : states.get(key);
         if (state == null) {
-            messages.send(player, key == null ? "no-profile" : "loading");
+            messages.send(player, key == null ? whyNot(player) : "loading");
             return;
         }
         PlayerInventory inventory = player.getInventory();
@@ -1107,7 +1148,7 @@ public final class SackService {
         SackKey key = keyFor(player);
         SackState state = key == null ? null : states.get(key);
         if (state == null) {
-            messages.send(player, key == null ? "no-profile" : "loading");
+            messages.send(player, key == null ? whyNot(player) : "loading");
             return;
         }
         // listing id -> sack item id, so the callbacks know which row to change
@@ -1138,7 +1179,8 @@ public final class SackService {
         write(pending.drain(key));
         CompletableFuture<BazaarHook.Sold> sale;
         try {
-            sale = bazaar.sellAll(player, amounts, (listing, qty) -> takeForSale(key, itemOf.get(listing), qty),
+            sale = bazaar.sellAll(player, amounts, (listing, qty) -> stillOn(id, key) ? takeForSale(key, itemOf.get(listing), qty)
+                            : CompletableFuture.completedFuture(false),
                     (listing, qty) -> giveBackFromSale(key, itemOf.get(listing), qty));
         } catch (RuntimeException | LinkageError e) {
             sale = CompletableFuture.failedFuture(e);
@@ -1218,14 +1260,21 @@ public final class SackService {
         return taken;
     }
 
+    // a sale only goes on while the seller is online and still on the profile it started on
+    private boolean stillOn(UUID id, SackKey key) {
+        Player now = Bukkit.getPlayer(id);
+        return now != null && key.equals(keyFor(now));
+    }
+
     // the Bazaar's give-back after a failed sale: into the same sack, online or not
     private void giveBackFromSale(SackKey key, String itemId, long qty) {
         if (itemId == null || qty <= 0) {
             return;
         }
         if (closing) {
+            SackKey now = scopes.whereNow(key);
             try {
-                storage.apply(List.of(new SackStorage.Delta(key.owner(), key.scope(), itemId, qty)));
+                storage.apply(List.of(new SackStorage.Delta(now.owner(), now.scope(), itemId, qty)));
             } catch (SQLException e) {
                 log.log(Level.SEVERE, "Could not give " + qty + " " + itemId + " back to " + key
                         + " after a failed Bazaar sale at shutdown; add them by hand.", e);
@@ -1383,11 +1432,6 @@ public final class SackService {
         write(pending.drainAll());
         db.shutdown(timeout);
         closing = true;
-        for (Move m : retryMoves) {
-            log.severe("Sack contents of " + m.from() + " were never moved to " + m.to()
-                    + (m.tiers() ? " (with sizes)" : "") + "; move them by hand.");
-        }
-        retryMoves.clear();
         List<Finisher> left = new ArrayList<>(finishing.values());
         finishing.clear();
         long deadline = System.nanoTime() + stuckWait.toNanos();
@@ -1402,7 +1446,7 @@ public final class SackService {
         List<SackStorage.Delta> rest = pending.drainAll();
         for (Unconfirmed write : unconfirmed.values()) {
             if (write.result().isCompletedExceptionally()) {
-                rest.addAll(write.deltas());
+                rest.addAll(whereNow(write.deltas()));
             }
         }
         unconfirmed.clear();

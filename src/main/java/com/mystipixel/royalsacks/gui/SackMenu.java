@@ -58,7 +58,7 @@ public final class SackMenu {
     public void openMain(Player player, int page) {
         SackKey key = service.keyFor(player);
         if (key == null) {
-            messages.send(player, "no-profile");
+            messages.send(player, service.whyNot(player));
             return;
         }
         service.load(key).whenComplete((state, error) -> {

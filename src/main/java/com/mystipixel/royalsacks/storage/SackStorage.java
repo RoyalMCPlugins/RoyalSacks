@@ -277,6 +277,29 @@ public final class SackStorage {
         if (fromOwner.equals(toOwner) && fromScope.equals(toScope)) {
             return 0;
         }
+        return db.inTransaction(tx -> moveRows(tx.connection(), fromOwner, fromScope, toOwner, toScope,
+                tiers ? Sizes.KEEP_HIGHER : Sizes.STAY));
+    }
+
+    /** What a move does with the sizes bought under the old key. */
+    public enum Sizes {
+        /** The target keeps the higher of the two sizes of each sack; the old ones are deleted. */
+        KEEP_HIGHER,
+        /** The old ones are deleted, the target keeps its own (a forfeit claim). */
+        DROP,
+        /** They stay where they are. */
+        STAY
+    }
+
+    /**
+     * The move itself, inside the caller's transaction: contents and coins owed are added to the target, sizes
+     * as {@code sizes} says, and the old rows are deleted. Returns how many items moved.
+     */
+    public long moveRows(Connection c, UUID fromOwner, String fromScope, UUID toOwner, String toScope, Sizes sizes)
+            throws SQLException {
+        if (fromOwner.equals(toOwner) && fromScope.equals(toScope)) {
+            return 0;
+        }
         String addContents = dialect == Dialect.MYSQL
                 ? "INSERT INTO sack_contents (owner, scope, item_id, qty) VALUES (?, ?, ?, ?) "
                 + "ON DUPLICATE KEY UPDATE qty = qty + VALUES(qty)"
@@ -288,8 +311,7 @@ public final class SackStorage {
                 : "INSERT INTO sack_tiers (owner, scope, sack_id, tier) VALUES (?, ?, ?, ?) "
                 + "ON CONFLICT(owner, scope, sack_id) DO UPDATE SET tier = MAX(tier, excluded.tier)";
         String lock = dialect == Dialect.MYSQL ? " FOR UPDATE" : "";
-        return db.inTransaction(tx -> {
-            Connection c = tx.connection();
+        {
             long moved = 0;
             Map<String, Long> contents = new HashMap<>();
             // locked on MySQL, so another server's deposit can't land between the read and the delete
@@ -314,20 +336,20 @@ public final class SackStorage {
                 }
                 st.executeBatch();
             }
-            if (tiers) {
-                Map<String, Integer> sizes = new HashMap<>();
+            if (sizes == Sizes.KEEP_HIGHER) {
+                Map<String, Integer> bought = new HashMap<>();
                 try (PreparedStatement st = c.prepareStatement(
                         "SELECT sack_id, tier FROM sack_tiers WHERE owner = ? AND scope = ? AND tier > 0" + lock)) {
                     st.setString(1, fromOwner.toString());
                     st.setString(2, fromScope);
                     try (ResultSet rs = st.executeQuery()) {
                         while (rs.next()) {
-                            sizes.put(rs.getString(1), rs.getInt(2));
+                            bought.put(rs.getString(1), rs.getInt(2));
                         }
                     }
                 }
                 try (PreparedStatement st = c.prepareStatement(keepHigher)) {
-                    for (Map.Entry<String, Integer> e : sizes.entrySet()) {
+                    for (Map.Entry<String, Integer> e : bought.entrySet()) {
                         st.setString(1, toOwner.toString());
                         st.setString(2, toScope);
                         st.setString(3, e.getKey());
@@ -337,9 +359,13 @@ public final class SackStorage {
                     st.executeBatch();
                 }
             }
-            deleteRows(c, fromOwner, fromScope, tiers);
+            double owed = takeOwedRows(c, fromOwner, fromScope);
+            if (owed > 0) {
+                addOwedRow(c, toOwner, toScope, owed);
+            }
+            deleteRows(c, fromOwner, fromScope, sizes != Sizes.STAY);
             return moved;
-        });
+        }
     }
 
     /** Removes everything stored under one owner and scope (a deleted profile). */
@@ -351,7 +377,8 @@ public final class SackStorage {
     }
 
     private static void deleteRows(Connection c, UUID owner, String scope, boolean tiers) throws SQLException {
-        for (String table : tiers ? List.of("sack_contents", "sack_tiers") : List.of("sack_contents")) {
+        for (String table : tiers ? List.of("sack_contents", "sack_tiers", "sack_owed")
+                : List.of("sack_contents", "sack_owed")) {
             try (PreparedStatement st = c.prepareStatement("DELETE FROM " + table + " WHERE owner = ? AND scope = ?")) {
                 st.setString(1, owner.toString());
                 st.setString(2, scope);
@@ -373,6 +400,12 @@ public final class SackStorage {
                     + "owner VARCHAR(36) NOT NULL, "
                     + "entry VARCHAR(200) NOT NULL, "
                     + "PRIMARY KEY (owner, entry))");
+            // coins a failed upgrade owes back to a profile the player had left by then, paid when they return
+            st.executeUpdate("CREATE TABLE IF NOT EXISTS sack_owed ("
+                    + "owner VARCHAR(36) NOT NULL, "
+                    + "scope VARCHAR(64) NOT NULL, "
+                    + "coins DOUBLE NOT NULL, "
+                    + "PRIMARY KEY (owner, scope))");
             st.executeUpdate("CREATE TABLE IF NOT EXISTS sack_log ("
                     + logId + ", "
                     + "at BIGINT NOT NULL, "
@@ -392,6 +425,59 @@ public final class SackStorage {
                 st.executeUpdate("CREATE INDEX IF NOT EXISTS sack_log_owner ON sack_log (owner, at)");
             }
         }
+    }
+
+    /** Adds coins owed to one owner and scope. */
+    public void addOwed(UUID owner, String scope, double coins) throws SQLException {
+        db.inTransaction(tx -> {
+            addOwedRow(tx.connection(), owner, scope, coins);
+            return null;
+        });
+    }
+
+    /** Takes out (and deletes) the coins owed to one owner and scope; 0 when none. */
+    public double takeOwed(UUID owner, String scope) throws SQLException {
+        return db.inTransaction(tx -> takeOwedRows(tx.connection(), owner, scope));
+    }
+
+    private void addOwedRow(Connection c, UUID owner, String scope, double coins) throws SQLException {
+        String upsert = dialect == Dialect.MYSQL
+                ? "INSERT INTO sack_owed (owner, scope, coins) VALUES (?, ?, ?) ON DUPLICATE KEY UPDATE coins = coins + VALUES(coins)"
+                : "INSERT INTO sack_owed (owner, scope, coins) VALUES (?, ?, ?) "
+                + "ON CONFLICT(owner, scope) DO UPDATE SET coins = coins + excluded.coins";
+        try (PreparedStatement st = c.prepareStatement(upsert)) {
+            st.setString(1, owner.toString());
+            st.setString(2, scope);
+            st.setDouble(3, coins);
+            st.executeUpdate();
+        }
+    }
+
+    private double takeOwedRows(Connection c, UUID owner, String scope) throws SQLException {
+        double coins = 0;
+        try (PreparedStatement st = c.prepareStatement("SELECT coins FROM sack_owed WHERE owner = ? AND scope = ?"
+                + (dialect == Dialect.MYSQL ? " FOR UPDATE" : ""))) {
+            st.setString(1, owner.toString());
+            st.setString(2, scope);
+            try (ResultSet rs = st.executeQuery()) {
+                if (rs.next()) {
+                    coins = rs.getDouble(1);
+                }
+            }
+        }
+        if (coins != 0) {
+            try (PreparedStatement st = c.prepareStatement("DELETE FROM sack_owed WHERE owner = ? AND scope = ?")) {
+                st.setString(1, owner.toString());
+                st.setString(2, scope);
+                st.executeUpdate();
+            }
+        }
+        return coins;
+    }
+
+    /** The database the sacks are in, for moves another component runs in its own transaction. */
+    public TxRunner tx() {
+        return db;
     }
 
     /** The sacks ("sack:<id>") and items ("item:<id>") the player turned auto-pickup off for. */
