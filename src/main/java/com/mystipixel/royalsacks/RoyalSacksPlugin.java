@@ -54,7 +54,6 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
-import java.util.Locale;
 import java.util.Set;
 import java.util.logging.Level;
 
@@ -365,7 +364,8 @@ public final class RoyalSacksPlugin extends JavaPlugin {
         if (s == null) {
             s = getConfig().createSection("storage");
         }
-        if ("MYSQL".equals(s.getString("type", "SQLITE").toUpperCase(Locale.ROOT))) {
+        File sqliteFile = new File(getDataFolder(), s.getString("sqlite-file", "sacks.db"));
+        if (SackStorage.usesMysql(s.getString("type", "SQLITE"), sqliteFile, getLogger())) {
             ConfigurationSection my = s.getConfigurationSection("mysql");
             if (my == null) {
                 my = s.createSection("mysql");
@@ -380,7 +380,7 @@ public final class RoyalSacksPlugin extends JavaPlugin {
         if (!folder.exists() && !folder.mkdirs()) {
             throw new IllegalStateException("Could not create " + folder.getAbsolutePath());
         }
-        return SackStorage.sqlite(new File(folder, s.getString("sqlite-file", "sacks.db")));
+        return SackStorage.sqlite(sqliteFile);
     }
 
     public MessageManager messages() {

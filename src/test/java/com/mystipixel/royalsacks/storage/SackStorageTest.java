@@ -14,6 +14,9 @@ import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.logging.Handler;
+import java.util.logging.LogRecord;
+import java.util.logging.Logger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -35,6 +38,43 @@ class SackStorageTest {
     @AfterEach
     void close() {
         storage.close();
+    }
+
+    @Test
+    void mariadbIsMysqlAndAnUnknownTypeIsNamed() {
+        List<String> logged = new ArrayList<>();
+        Logger logger = Logger.getLogger("storage-type-test");
+        logger.setUseParentHandlers(false);
+        Handler handler = new Handler() {
+            @Override
+            public void publish(LogRecord record) {
+                logged.add(record.getMessage());
+            }
+
+            @Override
+            public void flush() {
+            }
+
+            @Override
+            public void close() {
+            }
+        };
+        logger.addHandler(handler);
+        try {
+            File missing = new File(dir.toFile(), "missing.db");
+            assertTrue(SackStorage.usesMysql("mysql", missing, logger));
+            assertTrue(SackStorage.usesMysql(" MariaDB ", missing, logger));
+            assertFalse(SackStorage.usesMysql("sqlite", missing, logger));
+            assertEquals(List.of(), logged);
+
+            // a server that ran on the file by mistake is told where its sacks are
+            assertTrue(SackStorage.usesMysql("MARIADB", new File(dir.toFile(), "sacks.db"), logger));
+            assertTrue(logged.getFirst().contains("sacks.db"), logged.toString());
+            assertFalse(SackStorage.usesMysql("postgres", missing, logger));
+            assertTrue(logged.getLast().contains("'postgres'"), logged.toString());
+        } finally {
+            logger.removeHandler(handler);
+        }
     }
 
     @Test
