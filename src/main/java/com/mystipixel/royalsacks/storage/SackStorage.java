@@ -15,6 +15,7 @@ import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
 import java.util.logging.Logger;
@@ -50,6 +51,32 @@ public final class SackStorage {
         this.dataSource = dataSource;
         this.db = new TxRunner(dataSource);
         this.dialect = db.dialect();
+    }
+
+    /** {@code storage.type}; mariadb is the same as mysql, and anything unknown stays on SQLite with an error. */
+    public static boolean usesMysql(String raw, File sqliteFile, Logger logger) {
+        switch (raw.trim().toUpperCase(Locale.ROOT)) {
+            case "MYSQL" -> {
+                return true;
+            }
+            case "MARIADB" -> {
+                if (sqliteFile.exists()) {
+                    // versions up to 2026.52.3 used the file without a word when they read MARIADB
+                    logger.warning("storage.type is MARIADB, so sacks are kept in that database. "
+                            + sqliteFile.getName() + " in this folder is not read any more. If your players' sacks"
+                            + " are empty, they are in that file: set storage.type to SQLITE to go on using it.");
+                }
+                return true;
+            }
+            case "SQLITE" -> {
+                return false;
+            }
+            default -> {
+                logger.severe("storage.type '" + raw + "' is not a storage type: use SQLITE, MYSQL or MARIADB."
+                        + " Using SQLITE (" + sqliteFile.getName() + ") until it is fixed.");
+                return false;
+            }
+        }
     }
 
     public static SackStorage sqlite(File file) throws SQLException {
