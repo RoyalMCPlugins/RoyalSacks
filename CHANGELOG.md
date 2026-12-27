@@ -1,3 +1,42 @@
+## 2026.52.3 - 2026-12-26
+
+This version makes sacks work better with RoyalSkyblock profiles and coops. Without RoyalSkyblock, sacks work as before.
+
+### Before you update
+- **Back up `plugins/RoyalSacks/` and your database first.** The first start only adds new tables. Without RoyalSkyblock you can still go back to 2026.52.2. With RoyalSkyblock, restore your backup to go back.
+- Stop and update all servers that share one database together. On MySQL, the database user needs the rights `CREATE` and `DROP`.
+- **With RoyalSkyblock you need RoyalSkyblock 2026.52.2 or newer**, best 2026.52.4. With an older one sacks stay closed, and the console says why.
+- One new setting, `storage.server-id`, is added to your `config.yml`, after a backup. Leave it empty: each server then makes its own id in `server-id.txt`. If you copy the plugin folder to another server later, leave `server-id.txt` out.
+- `messages.yml` is not changed, so the help of `/sacks admin` does not list the new commands on existing servers. They work anyway.
+
+**If you already use RoyalSkyblock:** sacks that are on profiles stay there. If some players still have old sacks without a profile, those are not moved by themselves. `/sacks admin old-data` lists these players, and `/sacks admin old-data move <player>` moves one.
+
+**If you add RoyalSkyblock later:** each player's sacks, with their sizes, move once to the oldest profile they own that isn't Ironman. This happens by itself when they join.
+
+- Old sacks never go onto an Ironman profile. Players who only have Ironman profiles get a message, and their sacks wait until they have another profile.
+- A copy is made before the first move: `sacks.db.before-profiles`, or tables ending in `_before_profiles` on MySQL.
+- On MySQL the move starts five minutes after the first start. Until then, players with old sacks can't open them. If some of your servers on that database don't have RoyalSkyblock, start those first.
+- If such a server used the database in the last 30 days, nothing moves by itself. The console says so, and staff use the `old-data` commands above. The same goes if the server ran without RoyalSkyblock while the `RoyalSkyblock` folder was still in `plugins`.
+
+**If you removed RoyalSkyblock, or remove it one day:** when RoyalSkyblock is missing on a server that used it, sacks stay closed. If you removed it earlier and its folder is still in `plugins`, this can also happen right after this update.
+
+- If it is gone for good, run `/sacks admin skyblock-removed confirm` and restart. This counts for all Royal plugins on that server. Then every player has one set of sacks again.
+- **Only confirm when no server on that database runs RoyalSkyblock any more.**
+- Sacks on profiles stay stored. `/sacks admin hand-back <player> <profile>` gives the sacks of one profile, by its id, to the player. `/sacks admin view <player> list` shows the ids.
+
+### Features
+- New staff commands: `/sacks admin old-data`, `skyblock-removed` and `hand-back`. They need `royalsacks.admin`.
+- Players get a clear message when their sacks are still loading, are closed, or were moved to a profile.
+- With EconGuard 2026.52.2, coins paid for bigger sacks are reported with the profile. EconGuard stays optional.
+
+### Fixes
+- Sacks are moved more safely when a player leaves a coop, also after a crash.
+- Coins stay correct when a sack upgrade fails.
+
+### Not tested
+- RoyalSkyblock profiles on MariaDB. They were tested on SQLite and MySQL 8.4.
+- The automatic move of old sacks on a live server with MySQL. It was tested with SQLite. On MySQL we tested the `old-data` commands.
+
 ## 2026.52.2 - 2026-12-25
 
 A small safety release. We recommend updating soon if you use RoyalSkyblock.
