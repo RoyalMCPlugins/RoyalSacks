@@ -38,4 +38,15 @@ class MessageKeysTest {
         }
         assertTrue(missing.isEmpty(), "messages.yml lacks " + missing);
     }
+
+    @Test
+    void everyOutcomeOfAStaffMoveHasAMessage() {
+        YamlConfiguration bundled = YamlConfiguration.loadConfiguration(Path.of("src/main/resources/messages.yml").toFile());
+        for (com.mystipixel.royalcommon.profile.ProfileScope.Outcome outcome
+                : com.mystipixel.royalcommon.profile.ProfileScope.Outcome.values()) {
+            String key = com.mystipixel.royalsacks.command.SacksCommand.outcomeKey(outcome);
+            assertTrue(bundled.contains(key), key);
+        }
+        assertTrue(bundled.contains(com.mystipixel.royalsacks.command.SacksCommand.outcomeKey(null)));
+    }
 }

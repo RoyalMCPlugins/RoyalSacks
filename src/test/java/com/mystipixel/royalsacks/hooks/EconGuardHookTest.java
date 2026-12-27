@@ -33,13 +33,13 @@ class EconGuardHookTest {
             bukkit.when(Bukkit::getPluginManager).thenReturn(plugins);
             EconGuardHook hook = new EconGuardHook(Logger.getAnonymousLogger());
 
-            hook.upgradePaid(player, "mining", 500);
+            hook.upgradePaid(player, null, "mining", 500);
             assertEquals(List.of(), EconGuard.ROWS);
 
             when(plugins.getPlugin("EconGuard")).thenReturn(econGuard);
             when(econGuard.isEnabled()).thenReturn(true);
-            hook.upgradePaid(player, "mining", 500);
-            hook.upgradeRefunded(player, "mining", 500);
+            hook.upgradePaid(player, null, "mining", 500);
+            hook.upgradeRefunded(player, null, "mining", 500);
             assertEquals(List.of("Steve sacks/upgrade 500.0 out mining", "Steve sacks/upgrade-refund 500.0 in mining"),
                     EconGuard.ROWS);
         }

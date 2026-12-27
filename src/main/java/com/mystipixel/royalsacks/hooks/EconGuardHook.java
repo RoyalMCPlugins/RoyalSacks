@@ -7,7 +7,8 @@ import java.util.logging.Logger;
 
 /**
  * Tells EconGuard about the coins paid for bigger sacks. Does nothing without EconGuard, and never throws.
- * Sales are not reported here: RoyalBazaar makes and reports them, and a second report would count them twice.
+ * Each report carries the RoyalSkyblock profile the coins were on, or none when sacks are per player; an older
+ * EconGuard gets them without. Sales are not reported here: RoyalBazaar makes and reports them, and a second report would count them twice.
  */
 public final class EconGuardHook {
 
@@ -24,14 +25,14 @@ public final class EconGuardHook {
     }
 
     /** Coins taken for a bigger sack. */
-    public void upgradePaid(Player player, String sackId, double coins) {
+    public void upgradePaid(Player player, String profile, String sackId, double coins) {
         guard.record(player.getUniqueId(), player.getName(), SOURCE, "upgrade", coins, false, Double.NaN,
-                null, null, sackId, null);
+                null, null, sackId, null, profile, null);
     }
 
     /** Those coins given back because the upgrade failed. */
-    public void upgradeRefunded(Player player, String sackId, double coins) {
+    public void upgradeRefunded(Player player, String profile, String sackId, double coins) {
         guard.record(player.getUniqueId(), player.getName(), SOURCE, "upgrade-refund", coins, true, Double.NaN,
-                null, null, sackId, null);
+                null, null, sackId, null, profile, null);
     }
 }

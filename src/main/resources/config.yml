@@ -15,6 +15,9 @@ storage:
     password: ""
     properties: "useSSL=false&characterEncoding=utf8&allowPublicKeyRetrieval=true"
     pool-size: 10
+  # This server's name among servers that share one database. Blank: a generated one, kept in
+  # server-id.txt. Set it by hand on a server whose folder was copied from another.
+  server-id: ""
 
 sacks:
   # With RoyalSkyblock, each profile has its own sacks (PlaceholderAPI isn't needed, and this setting

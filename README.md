@@ -42,15 +42,26 @@ Requires Paper 26.2 or newer (Java 25).
   are in its ledger too, as `bazaar/sell`, because RoyalBazaar reports every sale it makes.
 - **Per profile.** With RoyalSkyblock, each profile has its own sacks; RoyalSacks asks RoyalSkyblock for the
   active profile, so PlaceholderAPI isn't needed and `sacks.scope-placeholder` is not used. Without RoyalSkyblock
-  each player has one set. A player with no active profile has no sacks, so nothing moves into or out
-  of an Ironman profile.
-  RoyalSacks follows RoyalSkyblock's profile and coop events (RoyalSkyblock 2026.52.1 and later):
-  - a new profile's sacks are read as soon as the player switches to it;
-  - a switch the player asks for waits while a withdrawal or upgrade is still saving;
-  - a coop member paid out on leaving gets their sacks for that coop, sizes included, on the profile they land on;
-  - with forfeit coop rules, a member who claims a former member's things gets that member's sack contents,
-    and contents nobody claims in time are deleted;
-  - a deleted profile's sacks are deleted (former coop members keep theirs until their payout).
+  each player has one set. A player whose profile is still loading has no sacks for that moment, so nothing
+  moves into or out of an Ironman profile. Needs a RoyalSkyblock new enough for the shared profile support of
+  the Royal plugins; with an older one, or with RoyalSkyblock installed but not running, sacks stay closed and
+  the console says why.
+  - **Adding RoyalSkyblock:** each player's sacks from before (contents and sizes) go to their oldest own
+    profile that is not Ironman, once, after a copy of the tables. This happens by itself only when nothing can
+    have been mixed up before; otherwise staff move them with `/sacks admin old-data`. On MySQL, start servers
+    without RoyalSkyblock first if they share the database.
+  - **Coops:** a member paid out on leaving gets their sacks for that coop, sizes included, on the profile they
+    land on; with forfeit rules, a member who claims gets the contents (not the sizes), and what nobody claims in
+    time is deleted; a deleted profile's sacks are deleted (former members keep theirs until their payout). Each
+    move is noted on disk first and done exactly once, also across a crash.
+  - A switch the player asks for waits while a withdrawal or upgrade is still saving. Coins a failed upgrade owes
+    to a profile the player had left are paid when they are back on it.
+  - **Removing RoyalSkyblock for good:** sacks stay closed until staff confirm it with
+    `/sacks admin skyblock-removed confirm`; from the next start each player has one set again. Islands and
+    other profiles' things can't be reached without RoyalSkyblock; nothing is deleted, so putting it back brings
+    it all back. `/sacks admin hand-back <player> <profile>` gives one profile's sacks to its player.
+  - Files: `royalskyblock-seen.yml` and `profile-moves.yml` in the plugin folder, three `royalsacks_profile_...`
+    tables, and `storage.server-id` for servers that share one database.
 
 - **Enchanted items.** Each bundled sack also holds the EcoItems enchanted forms of its items
   (`ecoitems:enchanted_cobblestone`, `ecoitems:enchanted_coal_block` in the Mining Sack), the same ids the
@@ -80,6 +91,9 @@ RoyalItems installed, its dressed vanilla drops count as the plain item, and wit
 | `/sacks admin take <player> <item> <amount> [profile]` | `royalsacks.admin` | Remove from a player's sacks |
 | `/sacks admin reset <player> <sack\|all> [profile]` | `royalsacks.admin` | Empty a sack (sizes stay) |
 | `/sacks admin log <player> [page]` | `royalsacks.admin` | Withdrawals, upgrades, sales and admin changes, newest first |
+| `/sacks admin old-data [move <player>]` | `royalsacks.admin` | List players with sacks from before RoyalSkyblock, or move one player's |
+| `/sacks admin skyblock-removed [confirm]` | `royalsacks.admin` | Explain, or confirm, that RoyalSkyblock was removed for good |
+| `/sacks admin hand-back <player> <profile>` | `royalsacks.admin` | After a removal: give one profile's sacks to its player |
 
 Admin commands work for offline players too. Online, they act on the current profile's sacks; offline with
 per-profile sacks, give the profile id (the command lists the ones the player has). The log keeps
