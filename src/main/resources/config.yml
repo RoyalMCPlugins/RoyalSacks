@@ -3,7 +3,8 @@
 # Reload everything except storage with /sacks reload.
 
 storage:
-  # SQLITE (no setup) or MYSQL (fill in the block below). Several servers may share one MySQL database.
+  # SQLITE (no setup), or MYSQL or MARIADB (the same thing: fill in the mysql block below). Several servers
+  # may share one database.
   # Storage settings apply on restart.
   type: SQLITE
   sqlite-file: "sacks.db"
