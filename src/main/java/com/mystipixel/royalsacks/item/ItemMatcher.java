@@ -1,6 +1,5 @@
 package com.mystipixel.royalsacks.item;
 
-import com.mystipixel.royalcommon.hooks.RoyalItemsCheck;
 import com.willfp.eco.core.items.Items;
 import com.willfp.eco.core.items.TestableItem;
 import com.mystipixel.royalsacks.util.Text;
@@ -21,8 +20,6 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.function.Consumer;
-import java.util.function.Predicate;
-import java.util.function.UnaryOperator;
 
 /**
  * Turns item stacks into sack item ids and back. Vanilla ids ({@code wheat}) match plain stacks of that
@@ -40,26 +37,8 @@ public final class ItemMatcher {
     private final Map<Material, List<Custom>> custom = new EnumMap<>(Material.class);
     private final Map<String, TestableItem> customById = new HashMap<>();
     private final int unknown;
-    private final UnaryOperator<ItemStack> dress;
-    private final Predicate<ItemStack> dressedBefore;
 
     public ItemMatcher(Collection<String> ids, Consumer<String> warn) {
-        this(ids, warn, UnaryOperator.identity(), stack -> false);
-    }
-
-    public ItemMatcher(Collection<String> ids, Consumer<String> warn, RoyalItemsCheck royalItems) {
-        this(ids, warn, royalItems::dress, royalItems::isPlain);
-    }
-
-    /**
-     * {@code dress} turns a plain vanilla stack into the form another plugin (RoyalItems) gives every drop of
-     * that material; such stacks count as the vanilla item and withdrawals come out dressed the same way.
-     * {@code dressedBefore} knows the stacks it dressed under other settings than today's.
-     */
-    ItemMatcher(Collection<String> ids, Consumer<String> warn, UnaryOperator<ItemStack> dress,
-                Predicate<ItemStack> dressedBefore) {
-        this.dress = dress;
-        this.dressedBefore = dressedBefore;
         this.eco = Bukkit.getPluginManager().isPluginEnabled("eco");
         List<String> unknown = new ArrayList<>();
         for (String id : ids) {
@@ -112,8 +91,8 @@ public final class ItemMatcher {
             }
         }
         String id = vanilla.get(stack.getType());
-        // isPlain is the cheap first look; the similarity checks catch the data it doesn't know about
-        if (id != null && (isPlain(stack) ? isSimilarToNew(stack) : isDressed(stack)) && !isEcoItem(stack)) {
+        // isPlain is the cheap first look; the similarity check catches the data it doesn't know about
+        if (id != null && isPlain(stack) && isSimilarToNew(stack) && !isEcoItem(stack)) {
             return id;
         }
         return null;
@@ -127,24 +106,6 @@ public final class ItemMatcher {
     }
 
     private final Map<Material, ItemStack> plainOf = new EnumMap<>(Material.class);
-    private final Map<Material, ItemStack> dressedOf = new EnumMap<>(Material.class);
-    private long dressedAt;
-    private static final long DRESSED_MILLIS = 30_000;
-
-    // exactly the dressing of the plain material, nothing else added (a renamed or enchanted stack isn't);
-    // the dressed form is kept for a while instead of being built by reflection on every pickup
-    private boolean isDressed(ItemStack stack) {
-        long now = System.currentTimeMillis();
-        if (now - dressedAt > DRESSED_MILLIS) {
-            dressedOf.clear();
-            dressedAt = now;
-        }
-        ItemStack dressed = dressedOf.computeIfAbsent(stack.getType(), m -> {
-            ItemStack out = dress.apply(new ItemStack(m));
-            return out == null ? new ItemStack(m) : out;
-        });
-        return dressed.hasItemMeta() && stack.isSimilar(dressed) || dressedBefore.test(stack);
-    }
 
     public boolean matches(String id, ItemStack stack) {
         return id.equals(idOf(stack));
@@ -155,10 +116,7 @@ public final class ItemMatcher {
         Material material = vanillaById.get(id);
         ItemStack item;
         if (material != null) {
-            item = dress.apply(new ItemStack(material));
-            if (item == null) {
-                item = new ItemStack(material);
-            }
+            item = new ItemStack(material);
         } else {
             TestableItem test = customById.get(id);
             if (test == null) {
