@@ -1,7 +1,6 @@
 package com.mystipixel.royalsacks;
 
 import com.mystipixel.royalcommon.storage.DatabaseSettings;
-import com.mystipixel.royalcommon.hooks.RoyalItemsCheck;
 import com.mystipixel.royalcommon.config.MissingKeys;
 import com.mystipixel.royalcommon.config.ConfigFile;
 import com.mystipixel.royalcommon.config.BadYamlException;
@@ -74,7 +73,6 @@ public final class RoyalSacksPlugin extends JavaPlugin {
     private SackMenu menu;
     private BukkitTask flushTask;
     private Set<String> itemIds = Set.of();
-    private final RoyalItemsCheck royalItems = new RoyalItemsCheck();
     // typed as Object so this class loads without PlaceholderAPI
     private Object expansion;
 
@@ -255,13 +253,13 @@ public final class RoyalSacksPlugin extends JavaPlugin {
         if (!isEnabled()) {
             return;
         }
-        ItemMatcher quiet = new ItemMatcher(itemIds, warning -> { }, royalItems);
+        ItemMatcher quiet = new ItemMatcher(itemIds, warning -> { });
         boolean settled = quiet.unknownCount() == 0 || quiet.unknownCount() < unknownBefore || attempt >= ITEM_RETRIES;
         if (!settled) {
             getServer().getScheduler().runTaskLater(this, () -> resolveItems(attempt + 1, unknownBefore), 20L);
             return;
         }
-        ItemMatcher matcher = quiet.unknownCount() == 0 ? quiet : new ItemMatcher(itemIds, getLogger()::warning, royalItems);
+        ItemMatcher matcher = quiet.unknownCount() == 0 ? quiet : new ItemMatcher(itemIds, getLogger()::warning);
         service.configure(service.registry(), matcher, service.settings());
     }
 
@@ -278,7 +276,7 @@ public final class RoyalSacksPlugin extends JavaPlugin {
             sack.tiers().forEach(t -> t.items().forEach(cost -> ids.add(cost.itemId())));
         }
         this.itemIds = ids;
-        ItemMatcher matcher = new ItemMatcher(ids, warnUnknownItems ? getLogger()::warning : warning -> { }, royalItems);
+        ItemMatcher matcher = new ItemMatcher(ids, warnUnknownItems ? getLogger()::warning : warning -> { });
         ConfigurationSection pickup = getConfig().getConfigurationSection("pickup");
         SackService.Settings settings = new SackService.Settings(
                 pickup == null || pickup.getBoolean("enabled-by-default", true),
